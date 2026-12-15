@@ -2,10 +2,11 @@
 import io
 from pathlib import Path
 
-import av
 import pytest
 
-from src.voice.audio_fx import deepen
+av = pytest.importorskip("av")
+
+from src.voice.audio_fx import deepen  # noqa: E402
 
 SAMPLE = Path(__file__).parent / "fixtures" / "speech_sample.mp3"
 

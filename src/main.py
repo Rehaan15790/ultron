@@ -1,5 +1,3 @@
-import ollama
-
 # The tool modules are imported for their side effect: each registers its tools.
 import src.tools.p1_tools  # noqa: F401
 import src.tools.tier1_tools  # noqa: F401
@@ -7,6 +5,7 @@ from src.config import settings
 from src.core.memory import FENCE_MARKER, memory
 from src.core.router import ReflexRouter
 from src.core.sessions import SessionStore
+from src.llm import LLMResponseError, active_model, get_provider
 from src.security.audit import audit
 from src.security.sanitizer import InputSanitizer, SanitizationError
 from src.tools.registry import gate, registry
@@ -116,22 +115,13 @@ def build_memory_context() -> str:
     )
 
 def warm_deep_core() -> bool:
-    """
-    Load the model into VRAM ahead of the first message. A 14B model takes
-    over two minutes to load cold, which the user would otherwise pay for on
-    their first question.
-    """
+    """Get Deep Core ready before the first message (a no-op for cloud providers)."""
     try:
-        ollama.chat(
-            model=settings.OLLAMA_MODEL,
-            messages=[{"role": "user", "content": "ok"}],
-            options={"num_predict": 1},
-            keep_alive=settings.OLLAMA_KEEP_ALIVE,
-        )
-        audit.log_event("ollama.warmed", {"model": settings.OLLAMA_MODEL})
+        get_provider().warm()
+        audit.log_event("llm.warmed", {"provider": settings.LLM_PROVIDER, "model": active_model()})
         return True
     except Exception as e:
-        audit.log_event("ollama.warm_failed", {"error": str(e)})
+        audit.log_event("llm.warm_failed", {"provider": settings.LLM_PROVIDER, "error": str(e)})
         return False
 
 
@@ -205,7 +195,7 @@ def process_input(raw_input: str, session_id: str = "default") -> str:
     if tool_name:
         return _execute(tool_name, clean_text)
 
-    # 4. Deep Core (Ollama Fallback) with SAFE MEMORY INJECTION
+    # 4. Deep Core (LLM fallback) with SAFE MEMORY INJECTION
     history = sessions.get(session_id)
     # Per-session turn lock: a second request on this session waits for the
     # first reply instead of interleaving user/user/assistant/assistant.
@@ -213,26 +203,27 @@ def process_input(raw_input: str, session_id: str = "default") -> str:
     with history.turn_lock:
         history.add_user_message(clean_text)
         try:
-            response = ollama.chat(
-                model=settings.OLLAMA_MODEL,
-                messages=history.get_messages(system_context=build_system_context()),
-                options={"num_predict": settings.OLLAMA_NUM_PREDICT},
-                keep_alive=settings.OLLAMA_KEEP_ALIVE,
+            ai_text = get_provider().chat(
+                history.get_messages(system_context=build_system_context()),
+                settings.llm_max_tokens,
             )
-            ai_text = response['message']['content']
-
             safe_text = InputSanitizer.sanitize_output(ai_text)
             history.add_assistant_message(safe_text)
-
             return safe_text
 
-        except ollama.ResponseError as e:
+        except LLMResponseError as e:
             history.pop_last()
-            audit.log_event("ollama.error", {"error": "response_error", "details": str(e)})
+            audit.log_event("llm.error", {
+                "provider": settings.LLM_PROVIDER, "error": "response_error", "details": str(e),
+            })
             return "Deep Core encountered a response error."
         except Exception as e:
+            # Also covers a missing SDK package or credentials for the chosen provider.
             history.pop_last()
-            audit.log_event("ollama.error", {"error": "connection_or_unknown", "details": str(e)})
+            audit.log_event("llm.error", {
+                "provider": settings.LLM_PROVIDER, "error": "connection_or_unknown",
+                "details": f"{type(e).__name__}: {e}",
+            })
             return "Deep Core is currently offline or unreachable. Reflex tools still work."
 
 def main():

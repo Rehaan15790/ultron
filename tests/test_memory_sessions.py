@@ -120,11 +120,12 @@ def test_memory_survives_concurrent_writers(isolated_memory, monkeypatch):
 
 
 def test_concurrent_turns_in_one_session_stay_alternating(isolated_memory, monkeypatch):
-    def slow_model(*, messages, **kwargs):
-        time.sleep(0.02)
-        return {"message": {"content": f"reply to {messages[-1]['content']}"}}
+    class SlowModel:
+        def chat(self, messages, max_tokens):
+            time.sleep(0.02)
+            return f"reply to {messages[-1]['content']}"
 
-    monkeypatch.setattr(ultron.ollama, "chat", slow_model)
+    monkeypatch.setattr(ultron, "get_provider", SlowModel)
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(lambda i: ultron.process_input(f"question {i}", "shared"), range(16)))
 
@@ -140,11 +141,12 @@ def test_one_slow_session_does_not_block_another(isolated_memory, monkeypatch):
     # a lock shared across sessions would make the second wait and time out.
     barrier = threading.Barrier(2, timeout=5)
 
-    def model(**kwargs):
-        barrier.wait()
-        return {"message": {"content": "ok"}}
+    class Model:
+        def chat(self, messages, max_tokens):
+            barrier.wait()
+            return "ok"
 
-    monkeypatch.setattr(ultron.ollama, "chat", model)
+    monkeypatch.setattr(ultron, "get_provider", Model)
     with ThreadPoolExecutor(max_workers=2) as pool:
         replies = list(pool.map(lambda s: ultron.process_input("hello there", s), ["tab_a", "tab_b"]))
     assert replies == ["ok", "ok"]

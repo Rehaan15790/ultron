@@ -32,7 +32,7 @@ class AuditLogger:
     def log_event(self, event_type: str, details: dict):
         """
         Logs a security event.
-        event_type: router.decision | tool.allowed | tool.denied | tool.error | ollama.error | model.anomaly
+        event_type: router.decision | tool.allowed | tool.denied | tool.error | llm.error | model.anomaly
         """
         record = {
             "timestamp": datetime.now(UTC).isoformat(),

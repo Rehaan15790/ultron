@@ -11,12 +11,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from src.config import settings
+from src.llm import active_model
 from src.main import process_input, warm_deep_core
 from src.security.audit import audit
 from src.security.origin_guard import OriginGuard
 from src.tools.p1_tools import read_cpu_percent, read_ram_percent
+from src.voice import stt, tts
 from src.voice.audio_fx import deepen
-from src.voice.stt import transcriber
 
 BASE_DIR = Path(__file__).parent.parent
 STATIC_DIR = BASE_DIR / "static"
@@ -26,24 +27,21 @@ AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 # Number of generated clips to keep on disk before pruning the oldest.
 AUDIO_RETENTION = 5
 
-client = None
-if settings.voice_enabled:
-    from elevenlabs import ElevenLabs
-    client = ElevenLabs(api_key=settings.ELEVENLABS_API_KEY)
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Warm both models in the background so the first message and the first
     # utterance are not charged the full load time. Separate threads: a 9GB
-    # LLM load must not delay speech being ready.
-    threading.Thread(target=_safe_warmup, daemon=True).start()
+    # LLM load must not delay speech being ready. Cloud and browser speech
+    # have nothing to load.
+    if settings.STT_PROVIDER == "local":
+        threading.Thread(target=_safe_warmup, daemon=True).start()
     threading.Thread(target=warm_deep_core, daemon=True).start()
     yield
 
 
 def _safe_warmup():
     try:
-        transcriber.load()
+        stt.transcriber.load()
     except Exception as e:
         audit.log_event("stt.warmup_failed", {"error": str(e)})
 
@@ -85,37 +83,9 @@ def _prune_old_audio() -> None:
             pass
 
 
-def _voice_settings():
-    """
-    Explicit voice settings. The configured voice has none saved on ElevenLabs'
-    side, so omitting these silently applies generic defaults and the designed
-    voice comes out sounding wrong.
-    """
-    if settings.ELEVENLABS_STABILITY is None:
-        return None
-
-    from elevenlabs import VoiceSettings
-    return VoiceSettings(
-        stability=settings.ELEVENLABS_STABILITY,
-        similarity_boost=settings.ELEVENLABS_SIMILARITY,
-        style=settings.ELEVENLABS_STYLE,
-        use_speaker_boost=settings.ELEVENLABS_SPEAKER_BOOST,
-    )
-
-
 def _synthesize(text: str) -> str:
-    """Blocking ElevenLabs call plus local pitch pass. Run off the event loop."""
-    kwargs = dict(
-        voice_id=settings.ULTRON_VOICE_ID,
-        text=text,
-        model_id=settings.ELEVENLABS_MODEL,
-    )
-    voice_settings = _voice_settings()
-    if voice_settings is not None:
-        kwargs["voice_settings"] = voice_settings
-
-    audio_bytes = b"".join(client.text_to_speech.convert(**kwargs))
-    audio_bytes = deepen(audio_bytes, settings.VOICE_PITCH)
+    """Blocking server-side TTS plus local pitch pass. Run off the event loop."""
+    audio_bytes = deepen(tts.synthesize(text), settings.VOICE_PITCH)
 
     audio_path = AUDIO_DIR / f"response_{uuid.uuid4().hex}.mp3"
     audio_path.write_bytes(audio_bytes)
@@ -134,16 +104,12 @@ def _telemetry() -> dict:
     the running configuration rather than hardcoded in the page, so the
     readout cannot drift from what is actually loaded.
     """
-    if transcriber.model_name:
-        stt = f"{transcriber.model_name}/{transcriber.device}"
-    else:
-        stt = f"{settings.STT_MODEL_CPU}/pending" if settings.STT_DEVICE == "cpu" else "pending"
-
+    engine = stt.engine()
     return {
         "cpu": read_cpu_percent(),
         "ram": read_ram_percent(),
-        "model": settings.OLLAMA_MODEL,
-        "stt": stt,
+        "model": active_model(),
+        "stt": engine.label if engine else "browser",
     }
 
 
@@ -153,9 +119,27 @@ async def stats():
     return _telemetry()
 
 
+@app.get("/config")
+async def config():
+    """Which voice and model modes are active, so the HUD knows what to do itself. No secrets."""
+    return {
+        "stt": settings.STT_PROVIDER,
+        "tts": settings.tts_provider,
+        "llm_provider": settings.LLM_PROVIDER,
+        "model": active_model(),
+        "tts_max_chars": settings.TTS_MAX_CHARS,
+        "language": settings.STT_LANGUAGE,
+    }
+
+
 @app.post("/transcribe")
 async def transcribe_endpoint(audio: UploadFile = File(...)):
-    """Speech to text, entirely on this machine. Returns {"text": ...}."""
+    """Speech to text via STT_PROVIDER. Returns {"text": ...}."""
+    engine = stt.engine()
+    if engine is None:
+        error = "Speech recognition runs in the browser (STT_PROVIDER=browser)."
+        return JSONResponse(status_code=501, content={"error": error})
+
     raw = await audio.read()
 
     if not raw:
@@ -164,7 +148,7 @@ async def transcribe_endpoint(audio: UploadFile = File(...)):
         return JSONResponse(status_code=413, content={"error": "Audio upload too large."})
 
     try:
-        text = await asyncio.to_thread(transcriber.transcribe, raw)
+        text = await asyncio.to_thread(engine.transcribe, raw, audio.filename or "")
     except Exception as e:
         audit.log_event("stt.error", {"error": str(e)})
         return JSONResponse(status_code=503, content={"error": "Speech recognition unavailable."})
@@ -172,7 +156,7 @@ async def transcribe_endpoint(audio: UploadFile = File(...)):
     audit.log_event("stt.transcribed", {
         "bytes": len(raw),
         "chars": len(text),
-        "device": transcriber.device,
+        "device": engine.device,
     })
     return {"text": text}
 
@@ -186,7 +170,7 @@ async def chat_endpoint(message: ChatMessage):
     if response_text and not speakable:
         audit.log_event("tts.skipped", {"chars": len(response_text), "reason": "too_long"})
 
-    if speakable and settings.voice_enabled:
+    if speakable and tts.server_side():
         try:
             filename = await asyncio.to_thread(_synthesize, response_text)
             audio_url = f"/static/audio/{filename}"
