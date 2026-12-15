@@ -490,7 +490,7 @@ ElevenLabs and OpenAI bill per character. Speaking a source file aloud is both e
 | **Permission gate** | Tools run only if their tier is in `ALLOWED_TIERS`. The gate, not the router, is the enforcement point. |
 | **Tier 1 sandbox** | Read-only, confined to `TOOL_ROOT` by resolution (see below). |
 | **Memory fence** | Facts may not contain `<<<`/`>>>`-style fence markers, are rendered one line each inside fences, and sit in the system message only. `forget:` matches literally (`%` and `_` are not wildcards) and needs 3+ characters. |
-| **Per-session locks** | One turn at a time per session, held for the whole (streamed) reply, so concurrent requests cannot interleave history. Other sessions are not blocked. |
+| **Per-session locks** | One turn at a time per session, held for the whole (streamed) reply, so concurrent requests cannot interleave history. At most 3 turns queue per session, each for at most 60 s; extra requests get a "still answering" reply, so a burst cannot exhaust the worker threads. Other sessions are not blocked. |
 | **Limits** | Chat text over `MAX_RAW_LENGTH` is rejected by the request model; audio uploads over 25MB get 413, checked on the declared size and never read past the cap; Ollama replies time out after `OLLAMA_TIMEOUT`; memory and audit log are capped; at most 30 audio clips are kept. |
 | **Audit log** | `logs/audit.jsonl`, rotating. Records decisions, lengths and counts, never what you said or asked to remember. Every configured API key is redacted from every line. The `logs/` folder is itself unreadable to the tools. |
 | **CORS** | Only `http://localhost:8000` and `http://127.0.0.1:8000`, no credentials. |
@@ -548,7 +548,7 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-**269 tests** (265 pass and 4 skip on Linux without a GPU or network access to Hugging Face: two are Windows-only, two need the CUDA wheels or the downloaded speech model). Weighted toward integration rather than units, because the seams are where the bugs were. Every cloud SDK is faked, so the suite needs no keys or network.
+**278 tests** (274 pass and 4 skip on Linux without a GPU or network access to Hugging Face: two are Windows-only, two need the CUDA wheels or the downloaded speech model). Weighted toward integration rather than units, because the seams are where the bugs were. Every cloud SDK is faked, so the suite needs no keys or network.
 
 | Suite | Tests | Covers |
 | --- | --- | --- |
@@ -560,7 +560,7 @@ pytest -q
 | `test_capabilities.py` | 9 | The capability block matches the enabled tools |
 | `test_hardening.py` | 17 | XSS guards, session isolation, bounded growth, path anchoring |
 | `test_cloud_mode.py` | 36 | Provider selection, SDK call shapes, voice routing, `/config` |
-| `test_streaming.py` | 29 | Provider `stream()`, rollback mid-stream, split ANSI escapes, `/chat/stream` SSE |
+| `test_streaming.py` | 38 | Provider `stream()`, rollback mid-stream, terminal-control stripping, bounded turn queue, `/chat/stream` SSE |
 | `test_hud_accessibility.py` | 12 | WCAG structure of the HUD: landmarks, labels, live regions, toggles, reduced motion, forced colors, contrast |
 | `test_hud_voice_modes.py` | 9 | HUD follows `/config`: browser speech, streaming, cancel paths |
 | `test_voice_stt.py` | 9 | Transcription, device selection |
