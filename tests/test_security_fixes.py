@@ -101,3 +101,113 @@ def test_sqlite_side_files_are_not_readable(tmp_path, monkeypatch, name):
     (tmp_path / name).write_text("fact", encoding="utf-8")
     monkeypatch.setattr(settings, "TOOL_ROOT", tmp_path)
     assert "not readable" in read_file_handler(name)
+
+
+# --- Review round: sandbox walkers, denylist, config bounds ---
+
+def _sandbox(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / ".env").write_text("ELEVENLABS_API_KEY=sk_ENVSECRET\n", encoding="utf-8")
+    (tmp_path / "outside.txt").write_text("OUTSIDE_SECRET passwords\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "TOOL_ROOT", root)
+    return root
+
+
+def _symlink(link, target, target_is_directory=False):
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+
+
+def test_search_does_not_follow_a_link_out_of_the_sandbox(tmp_path, monkeypatch):
+    from src.tools.tier1_tools import find_files_handler, search_files_handler
+
+    root = _sandbox(tmp_path, monkeypatch)
+    _symlink(root / "notes.md", tmp_path / "outside.txt")
+    _symlink(root / "config.txt", root / ".env")
+    _symlink(root / "linked", tmp_path, target_is_directory=True)
+    assert "No matches" in search_files_handler("OUTSIDE_SECRET")
+    assert "No matches" in search_files_handler("sk_ENV")
+    assert "Nothing matches" in find_files_handler("outside")
+
+
+def test_walkers_do_not_descend_into_junction_like_dirs(tmp_path, monkeypatch):
+    import os
+
+    from src.tools import fs_sandbox
+    from src.tools.tier1_tools import search_files_handler, tree_handler
+
+    root = _sandbox(tmp_path, monkeypatch)
+    junction = root / "junction"
+    _symlink(junction, tmp_path, target_is_directory=True)
+    # Simulate Windows, where os.walk does not see a junction as a link.
+    real_islink = os.path.islink
+    monkeypatch.setattr(os.path, "isjunction", lambda p: os.path.abspath(p) == str(junction), raising=False)
+    fake_islink = lambda p: False if p == str(junction) else real_islink(p)  # noqa: E731
+    monkeypatch.setattr(fs_sandbox.os.path, "islink", fake_islink)
+    assert "No matches" in search_files_handler("OUTSIDE_SECRET")
+    assert "junction" not in tree_handler(".")
+
+
+@pytest.mark.parametrize("name", [
+    ".envrc", "prod.env", "id_ecdsa", "id_rsa.pub", ".git-credentials", "secret.txt",
+    "token.json", "api_tokens.json", "vault.kdbx", "key.ppk",
+])
+def test_more_credential_files_are_denied(tmp_path, monkeypatch, name):
+    root = _sandbox(tmp_path, monkeypatch)
+    (root / name).write_text("hunter2", encoding="utf-8")
+    assert "hunter2" not in read_file_handler(name)
+
+
+@pytest.mark.parametrize("directory", [".claude", ".ssh", ".aws"])
+def test_credential_directories_are_denied(tmp_path, monkeypatch, directory):
+    root = _sandbox(tmp_path, monkeypatch)
+    (root / directory).mkdir()
+    (root / directory / "settings.json").write_text("hunter2", encoding="utf-8")
+    assert "hunter2" not in read_file_handler(f"{directory}/settings.json")
+
+
+def test_dangling_link_does_not_break_list(tmp_path, monkeypatch):
+    from src.tools.tier1_tools import list_files_handler
+
+    root = _sandbox(tmp_path, monkeypatch)
+    (root / "real.txt").write_text("x", encoding="utf-8")
+    _symlink(root / "gone.txt", root / "missing.txt")
+    out = list_files_handler(".")
+    assert "real.txt" in out and "failed" not in out
+
+
+def test_read_refuses_non_regular_files(tmp_path, monkeypatch):
+    import os
+
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("no FIFOs on this platform")
+    root = _sandbox(tmp_path, monkeypatch)
+    os.mkfifo(root / "pipe")
+    assert "not a regular file" in read_file_handler("pipe")
+
+
+@pytest.mark.parametrize("env", [
+    {"MEMORY_MAX_FACTS": "0"}, {"STT_DEVICE": "gpu"}, {"TELEMETRY_INTERVAL": "0"},
+    {"TTS_MAX_CHARS": "-5"}, {"FS_MAX_RESULTS": "0"},
+])
+def test_nonsense_config_is_rejected(monkeypatch, env):
+    from pydantic import ValidationError
+
+    from src.config import Settings
+
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_provider_names_are_case_insensitive(monkeypatch):
+    from src.config import Settings
+
+    monkeypatch.setenv("LLM_PROVIDER", "Anthropic")
+    monkeypatch.setenv("STT_PROVIDER", "BROWSER")
+    fresh = Settings()
+    assert (fresh.LLM_PROVIDER, fresh.STT_PROVIDER) == ("anthropic", "browser")

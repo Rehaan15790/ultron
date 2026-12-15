@@ -157,6 +157,8 @@ def test_telemetry_interval_is_not_a_busy_loop():
 def test_paths_do_not_depend_on_the_working_directory(tmp_path, monkeypatch):
     from src.config import PROJECT_ROOT
 
+    for key in ("MEMORY_DB_PATH", "AUDIT_LOG_PATH"):  # set by conftest
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.chdir(tmp_path)
     fresh = Settings()
     assert fresh.AUDIT_LOG_PATH.is_absolute() and fresh.AUDIT_LOG_PATH.is_relative_to(PROJECT_ROOT)

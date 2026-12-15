@@ -27,12 +27,15 @@ DENIED_NAMES = {
     "ultron_memory.db",
     "id_rsa", "id_ed25519", ".npmrc", ".pypirc", ".netrc",
     "credentials", "credentials.json", "secrets.json",
+    ".envrc", ".git-credentials", ".htpasswd",
 }
 
 DENIED_PATTERNS = [
     ".env.*", "*.key", "*.pem", "*.pfx", "*.p12",
     "*.db", "*.sqlite", "*.sqlite3", "*.db-journal", "*.db-wal", "*.db-shm",
-    "*_secret*", "*secrets*", "*.credentials",
+    "*secret*", "*.credentials", "*.env",
+    "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*",
+    "*token*.json", "*.ppk", "*.kdbx", "*.keystore", "*.jks",
 ]
 
 # Directories never descended into or read from.
@@ -41,6 +44,8 @@ DENIED_DIRS = {
     ".pytest_cache", ".mypy_cache", ".idea", ".vscode",
     # The audit log records what the user said and asked to remember.
     "logs",
+    # Credential stores and tool settings that can live in a project folder.
+    ".claude", ".ssh", ".aws", ".gnupg", ".docker", ".kube",
 }
 
 # Extensions treated as binary and refused for reading.
@@ -166,15 +171,40 @@ def relative_display(path: Path) -> str:
         return path.name
 
 
+def _is_link(path: str) -> bool:
+    # os.walk does not treat Windows junctions as links, so it would descend
+    # into one that points outside the sandbox. isjunction exists from 3.12.
+    return os.path.islink(path) or getattr(os.path, "isjunction", lambda _: False)(path)
+
+
+def prune_dirs(dirpath: str, dirnames: list[str]) -> None:
+    """Filter an os.walk dirnames list in place: no denied dirs, links or junctions."""
+    dirnames[:] = sorted(
+        d for d in dirnames
+        if d.lower() not in DENIED_DIRS and not _is_link(os.path.join(dirpath, d))
+    )
+
+
 def iter_files(start: Path, max_files: int):
-    """Walk the tree under `start`, skipping denied directories and files."""
+    """
+    Walk the tree under `start`, yielding only regular files that pass the
+    same resolve_path() check as read:. A name check alone is not enough: a
+    link named notes.md can point at .env or outside the sandbox.
+    """
+    root = sandbox_root()
     count = 0
     for dirpath, dirnames, filenames in os.walk(start):
-        dirnames[:] = sorted(d for d in dirnames if d.lower() not in DENIED_DIRS)
+        prune_dirs(dirpath, dirnames)
         for name in sorted(filenames):
             if _is_denied_name(name):
                 continue
-            yield Path(dirpath) / name
+            try:
+                resolved = resolve_path(os.path.relpath(os.path.join(dirpath, name), root))
+            except SandboxError:
+                continue
+            if not resolved.is_file():
+                continue
+            yield resolved
             count += 1
             if count >= max_files:
                 return

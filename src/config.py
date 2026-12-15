@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # This machine's TLS is intercepted (antivirus/proxy), so the intercepting CA
@@ -22,8 +22,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 class Settings(BaseSettings):
     # P1 Strict Constraints
-    MAX_INPUT_LENGTH: int = Field(2000, description="Max characters after normalization")
-    MAX_RAW_LENGTH: int = Field(10000, description="Max characters before normalization")
+    MAX_INPUT_LENGTH: int = Field(2000, ge=1, description="Max characters after normalization")
+    MAX_RAW_LENGTH: int = Field(10000, ge=1, description="Max characters before normalization")
 
     # Ollama Settings
     OLLAMA_HOST: str = "http://localhost:11434"
@@ -59,14 +59,14 @@ class Settings(BaseSettings):
     # trees, search hits - is both expensive and pointless to speak aloud:
     # one 2.2KB file read cost 2,262 credits of a 10,000 credit quota. Replies
     # longer than this are delivered as text only.
-    TTS_MAX_CHARS: int = Field(600, description="Skip speech synthesis above this length")
+    TTS_MAX_CHARS: int = Field(600, ge=0, description="Skip speech synthesis above this length")
 
     # Pitch depth applied after synthesis. ElevenLabs has no pitch control, so
     # this is a local libavfilter pass. 1.0 = untouched, lower = deeper.
     VOICE_PITCH: float = Field(1.0, ge=0.7, le=1.0)
 
     # Speech-to-text (local faster-whisper - audio never leaves the machine)
-    STT_DEVICE: str = Field("auto", description="auto | cuda | cpu")
+    STT_DEVICE: Literal["auto", "cuda", "cpu"] = "auto"
     STT_MODEL_GPU: str = "distil-large-v3"
     STT_MODEL_CPU: str = "small.en"
     STT_BEAM_SIZE: int = 1
@@ -110,12 +110,12 @@ class Settings(BaseSettings):
     ALLOWED_HOSTS: list[str] = ["localhost", "127.0.0.1", "::1"]
 
     # Telemetry push interval for the HUD websocket, in seconds.
-    TELEMETRY_INTERVAL: float = 2.0
+    TELEMETRY_INTERVAL: float = Field(2.0, ge=0.25)
 
     # Stored memory limits. Every fact is injected into every system message,
     # so an unbounded store is paid for on every single turn.
-    MEMORY_MAX_FACTS: int = Field(40, description="Keep only the newest N facts")
-    MEMORY_MAX_FACT_LENGTH: int = Field(300, description="Reject facts longer than this")
+    MEMORY_MAX_FACTS: int = Field(40, ge=1, description="Keep only the newest N facts")
+    MEMORY_MAX_FACT_LENGTH: int = Field(300, ge=1, description="Reject facts longer than this")
 
     # Anchored to the project root, not the working directory: a relative path
     # meant launching from anywhere else silently started an empty memory.
@@ -132,15 +132,21 @@ class Settings(BaseSettings):
 
     # Sandbox root for Tier 1 tools. Everything outside this is unreachable.
     TOOL_ROOT: Path = Field(PROJECT_ROOT, description="Project directory Ultron may read")
-    FS_MAX_READ_BYTES: int = Field(100_000, description="Refuse to read files larger than this")
-    FS_MAX_LINES: int = Field(300, description="Max lines returned from one file")
-    FS_MAX_RESULTS: int = Field(60, description="Max entries from a list/find/search")
+    FS_MAX_READ_BYTES: int = Field(100_000, ge=1, description="Refuse to read files larger than this")
+    FS_MAX_LINES: int = Field(300, ge=1, description="Max lines returned from one file")
+    FS_MAX_RESULTS: int = Field(60, ge=1, description="Max entries from a list/find/search")
 
     model_config = SettingsConfigDict(
         env_file=PROJECT_ROOT / ".env",
         env_file_encoding="utf-8",
         extra="ignore"
     )
+
+    @field_validator("LLM_PROVIDER", "STT_PROVIDER", "TTS_PROVIDER", "STT_DEVICE", mode="before")
+    @classmethod
+    def _lowercase_choice(cls, value):
+        # "Anthropic" in .env should not be a startup error.
+        return value.strip().lower() if isinstance(value, str) else value
 
     @property
     def voice_enabled(self) -> bool:

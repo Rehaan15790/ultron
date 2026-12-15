@@ -90,6 +90,8 @@ def test_forget_does_not_treat_like_wildcards_as_wildcards(isolated_memory):
 
 def test_memory_db_path_is_anchored_to_the_project_not_cwd(tmp_path, monkeypatch):
     project_root = Path(__file__).resolve().parent.parent
+    for key in ("MEMORY_DB_PATH", "AUDIT_LOG_PATH"):  # set by conftest
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.chdir(tmp_path)
     path = Settings().MEMORY_DB_PATH
     assert path.is_absolute()
