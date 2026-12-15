@@ -58,6 +58,9 @@ html, body { height: 100%; }
 
 h1, h2 { font: inherit; }
 
+/* Author display rules (e.g. .toggle) must not resurrect hidden controls. */
+[hidden] { display: none !important; }
+
 /* ---------- Accessibility utilities ---------- */
 
 .sr-only {
@@ -554,6 +557,13 @@ canvas#coreCanvas {
 }
 .btn.exec:hover:not(:disabled) { color: #fff; border-color: var(--crimson); }
 
+/* Browser speech recognition missing (Firefox): the button stays focusable so
+   it can explain itself, but reads as unavailable by shape as well as tone. */
+.btn.mic[aria-disabled="true"] {
+    border-style: dashed; color: var(--text-mute); cursor: not-allowed;
+}
+.btn.mic[aria-disabled="true"]:hover { color: var(--text-dim); box-shadow: none; }
+
 .btn.mic .ico-stop { display: none; }
 .btn.mic .rec-dot { display: none; }
 /* Recording is shown by shape and text as well as colour: the icon becomes a
@@ -635,7 +645,7 @@ html.reduce-motion .scanline { display: none; }
 
 @media (forced-colors: active) {
     .btn, .toggle, .replay, .field { border: 1px solid ButtonText; }
-    .btn:disabled { border-color: GrayText; color: GrayText; }
+    .btn:disabled, .btn[aria-disabled="true"] { border-color: GrayText; color: GrayText; }
     :focus-visible, .field:focus-within { outline: 3px solid Highlight; }
     .btn.mic.recording {
         forced-color-adjust: none;
@@ -678,7 +688,8 @@ html.reduce-motion .scanline { display: none; }
 
         <div class="chips">
             <div class="chip opt"><span class="k">Model</span><span class="v" id="model-chip">—</span></div>
-            <div class="chip opt"><span class="k">Speech</span><span class="v cold" id="stt-chip">—</span></div>
+            <div class="chip opt"><span class="k" aria-hidden="true">STT</span><span class="sr-only">Speech input</span><span class="v cold" id="stt-chip">—</span></div>
+            <div class="chip opt"><span class="k" aria-hidden="true">TTS</span><span class="sr-only">Speech output</span><span class="v cold" id="tts-chip">—</span></div>
             <div class="chip"><span class="k">Session</span><span class="v" id="session-chip">—</span></div>
             <div class="chip"><span class="k">Uptime</span><span class="v warm" id="uptime-chip">00:00:00</span></div>
             <div class="rail-div" aria-hidden="true"></div>
@@ -874,6 +885,16 @@ function reducedMotion() {
     return motionPref === 'reduce' || (motionPref !== 'full' && motionQuery.matches);
 }
 let directiveCount = 0;
+
+// Which voice and model modes the server runs, from GET /config. Until it
+// answers (or if it cannot), behave as the local default: record and POST to
+// /transcribe, play whatever audio_url /chat returns.
+const CONFIG = { stt: 'local', tts: '', llm_provider: '', model: '', tts_max_chars: 600, language: '' };
+const configReady = fetch('/config')
+    .then(r => r.ok ? r.json() : {})
+    .then(cfg => { Object.assign(CONFIG, cfg || {}); })
+    .catch(() => { /* keep the defaults */ })
+    .then(() => applyConfig());
 
 /* ============================================================
    2. ELEMENT REFERENCES
@@ -1089,7 +1110,9 @@ function renderStats(s) {
     el('mem-track').style.right = (100 - (ram ?? 0)) + '%';
 
     if (s.model) el('model-chip').textContent = s.model;
-    if (s.stt)   el('stt-chip').textContent   = s.stt;
+    // Browser speech is described by applyConfig (it knows whether this
+    // browser can actually do it); the server only knows the setting.
+    if (s.stt && CONFIG.stt !== 'browser') el('stt-chip').textContent = s.stt;
 }
 
 // Telemetry arrives over a single push connection rather than an HTTP
@@ -1247,7 +1270,8 @@ function typeWriterEffect(text, type, callback, instant = false) {
 }
 
 /* ============================================================
-   7. VOICE INPUT  (local Whisper via /transcribe)
+   7. VOICE INPUT  (MediaRecorder -> /transcribe for local Whisper or a
+      cloud API; the browser's own recogniser when STT_PROVIDER=browser)
    ============================================================ */
 
 let mediaRecorder = null;
@@ -1264,8 +1288,18 @@ function micSupported() {
     return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
 }
 
+const SpeechRecognitionImpl = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+const NO_BROWSER_STT = 'Voice input is not available in this browser. Use Chrome, Edge or Safari, or type your directive.';
+
+function browserStt() { return CONFIG.stt === 'browser'; }
+
 async function toggleMic() {
     if (isRecording) { stopRecording(); return; }
+    await configReady;
+    // Do not capture the assistant's own voice.
+    stopAudio();
+    stopSpeech();
+    if (browserStt()) { startRecognition(); return; }
     if (!micSupported()) {
         log('[MIC] Audio capture unsupported in this browser.', 'alert');
         return;
@@ -1351,10 +1385,149 @@ function watchForSilence() {
 
 function stopRecording() {
     if (!isRecording) return;
+    if (recognition) {
+        // Ends the capture; the recogniser still delivers what it heard and
+        // then fires onend, which tidies up.
+        try { recognition.stop(); } catch (e) { /* already stopping */ }
+        return;
+    }
     isRecording = false;
     micLevel = null;
     if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop();
     resetMicButton();
+}
+
+/* ---- Browser speech recognition (Web Speech API) ---- */
+
+let recognition = null;
+let levelStream = null;
+
+const RECOGNITION_ERRORS = {
+    'not-allowed':            'Microphone permission was denied. Allow microphone access for this page, or type your directive.',
+    'service-not-allowed':    'This browser blocked its speech service. Type your directive instead.',
+    'no-speech':              'No speech detected. Try again, or type your directive.',
+    'audio-capture':          'No microphone was found. Check that one is connected, or type your directive.',
+    'network':                'Voice input needs a network connection: this browser sends audio to its speech service. Check the connection, or type your directive.',
+    'language-not-supported': 'This browser cannot recognise speech in the configured language. Type your directive instead.'
+};
+
+function startRecognition() {
+    if (!SpeechRecognitionImpl) {
+        log(`[MIC] ${NO_BROWSER_STT}`, 'alert');
+        userInput.focus();
+        return;
+    }
+
+    const rec = new SpeechRecognitionImpl();
+    rec.lang = CONFIG.language || navigator.language || 'en-US';
+    rec.continuous = false;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+
+    let finalText = '';
+    let failed = false;
+
+    rec.onresult = (event) => {
+        let interim = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+            const result = event.results[i];
+            if (result.isFinal) finalText += result[0].transcript;
+            else interim += result[0].transcript;
+        }
+        // Show what is being heard in the field as it arrives.
+        userInput.value = (finalText + interim).trim();
+    };
+
+    rec.onerror = (event) => {
+        if (event.error === 'aborted') return;   // we cancelled it
+        failed = true;
+        const msg = RECOGNITION_ERRORS[event.error] || `Voice input failed (${event.error}). Type your directive instead.`;
+        log(`[MIC] ${msg}`, 'alert');
+    };
+
+    rec.onend = () => {
+        if (recognition !== rec) return;
+        recognition = null;
+        isRecording = false;
+        micLevel = null;
+        stopLevelMeter();
+        resetMicButton();
+
+        const text = finalText.trim();
+        if (text) {
+            userInput.value = '';
+            sendMessage(text, true);
+            return;
+        }
+        userInput.value = '';
+        if (!failed) log('[MIC] No speech detected.', 'alert');
+        setState('STANDBY');
+    };
+
+    recognition = rec;
+    try {
+        rec.start();
+    } catch (err) {
+        recognition = null;
+        log(`[MIC] Voice input failed to start :: ${err.message}`, 'alert');
+        return;
+    }
+
+    isRecording = true;
+    micButton.classList.add('recording');
+    micButton.setAttribute('aria-pressed', 'true');
+    setState('LISTENING');
+    announce('Listening. Speak now. Press Alt+M or the Speak button again to stop.');
+    startLevelMeter();
+}
+
+// Cancel without submitting anything.
+function abortRecognition() {
+    if (!recognition) return;
+    try { recognition.abort(); } catch (e) { /* already ended */ }
+}
+
+// The recogniser exposes no audio, so the particle field gets its level from
+// a separate microphone stream. Optional: if it is refused or fails, voice
+// input works the same and the field just animates on its own.
+async function startLevelMeter() {
+    if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return;
+    let stream;
+    try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e) {
+        return;
+    }
+    if (!isRecording || !recognition) { stream.getTracks().forEach(t => t.stop()); return; }
+    levelStream = stream;
+
+    let actx;
+    try {
+        actx = new (window.AudioContext || window.webkitAudioContext)();
+    } catch (e) {
+        stopLevelMeter();
+        return;
+    }
+    const analyser = actx.createAnalyser();
+    analyser.fftSize = 1024;
+    actx.createMediaStreamSource(stream).connect(analyser);
+    const buffer = new Float32Array(analyser.fftSize);
+
+    (function poll() {
+        if (levelStream !== stream) { actx.close().catch(() => {}); return; }
+        analyser.getFloatTimeDomainData(buffer);
+        let sum = 0;
+        for (let i = 0; i < buffer.length; i++) sum += buffer[i] * buffer[i];
+        micLevel = Math.min(1 + Math.sqrt(sum / buffer.length) * 12, 2.2);
+        requestAnimationFrame(poll);
+    })();
+}
+
+function stopLevelMeter() {
+    if (levelStream) {
+        levelStream.getTracks().forEach(t => t.stop());
+        levelStream = null;
+    }
 }
 
 async function handleRecordingStopped() {
@@ -1441,20 +1614,141 @@ function playReply(url) {
     audio.onended = () => { if (currentAudio === audio) stopAudio(); };
 }
 
+/* ---- Browser speech synthesis (TTS_PROVIDER=browser) ---- */
+
+const synth = window.speechSynthesis || null;
+const VOICE_PITCH = 0.7;
+const VOICE_RATE = 0.95;
+// Deep English voices, best first. Names differ per OS and browser.
+const PREFERRED_VOICES = [
+    /\bDaniel\b/i, /Google UK English Male/i, /Microsoft Guy/i, /Microsoft David/i,
+    /Microsoft Ryan/i, /Microsoft Christopher/i, /Microsoft Mark/i, /\bAlex\b/i,
+    /\bArthur\b/i, /\bFred\b/i, /\bmale\b/i
+];
+let ttsVoice = null;
+let speechActive = false;
+let speechToken = 0;        // bumped on every cancel; stale callbacks ignore themselves
+let speechWatchdog = null;
+
+function pickVoice() {
+    if (!synth) return;
+    const english = synth.getVoices().filter(v => /^en([-_]|$)/i.test(v.lang || ''));
+    ttsVoice = null;
+    for (const pattern of PREFERRED_VOICES) {
+        ttsVoice = english.find(v => pattern.test(v.name));
+        if (ttsVoice) break;
+    }
+    // Otherwise the browser default (null), unless it is not English.
+    if (!ttsVoice && english.length && !english.some(v => v.default)) ttsVoice = english[0];
+}
+
+if (synth) {
+    // Chrome loads voices asynchronously; Safari and Firefox mostly have them now.
+    pickVoice();
+    if (synth.addEventListener) synth.addEventListener('voiceschanged', pickVoice);
+    else synth.onvoiceschanged = pickVoice;
+}
+
+// Chrome stops a long utterance after ~15 seconds, so speak a reply as a
+// queue of sentence-sized utterances. Overlong sentences break at a comma or
+// a space.
+function speechChunks(text, max = 200) {
+    const out = [];
+    for (let s of text.replace(/\s+/g, ' ').trim().split(/(?<=[.!?…])\s+/)) {
+        while (s.length > max) {
+            let cut = s.lastIndexOf(', ', max);
+            if (cut < max / 3) cut = s.lastIndexOf(' ', max);
+            if (cut < max / 3) cut = max;
+            out.push(s.slice(0, cut + 1).trim());
+            s = s.slice(cut + 1).trim();
+        }
+        if (s) out.push(s);
+    }
+    return out;
+}
+
+function browserTtsAvailable() {
+    return CONFIG.tts === 'browser' && !!synth && typeof window.SpeechSynthesisUtterance === 'function';
+}
+
+// Only ever called for a reply the user just asked for, or the Play button.
+function speakText(text) {
+    stopAudio();
+    stopSpeech();
+    const chunks = speechChunks(text);
+    if (!chunks.length) return;
+
+    const token = ++speechToken;
+    const live = () => token === speechToken;
+    speechActive = true;
+    setState('SPEAKING');
+
+    const finish = () => {
+        if (!live()) return;
+        clearTimeout(speechWatchdog);
+        speechActive = false;
+        setState('STANDBY');
+    };
+
+    // Some systems have no speech engine at all and never start; do not
+    // leave the core stuck on SPEAKING.
+    speechWatchdog = setTimeout(() => {
+        if (!live()) return;
+        log('[AUDIO] The browser did not start speaking. Reply shown as text only.', 'alert');
+        stopSpeech();
+    }, 5000);
+
+    chunks.forEach((chunk, i) => {
+        const u = new SpeechSynthesisUtterance(chunk);
+        if (ttsVoice) { u.voice = ttsVoice; u.lang = ttsVoice.lang; }
+        u.pitch = VOICE_PITCH;
+        u.rate = VOICE_RATE;
+        u.onstart = () => {
+            if (!live()) return;
+            clearTimeout(speechWatchdog);
+            if (currentState !== 'SPEAKING') setState('SPEAKING');
+        };
+        u.onerror = (e) => {
+            if (!live()) return;
+            if (e.error === 'interrupted' || e.error === 'canceled') return;
+            log(`[AUDIO] Speech failed :: ${e.error || 'unknown error'}`, 'alert');
+            stopSpeech();
+        };
+        if (i === chunks.length - 1) u.onend = finish;
+        synth.speak(u);
+    });
+}
+
+// Returns true if something was speaking.
+function stopSpeech() {
+    if (!synth) return false;
+    const was = speechActive;
+    speechToken++;
+    speechActive = false;
+    clearTimeout(speechWatchdog);
+    synth.cancel();
+    if (was) setState('STANDBY');
+    return was;
+}
+
 // The text of every reply is always shown in the feed, spoken or not.
-function addReplayButton(entry, url) {
+function addReplayButton(entry, play) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'replay';
     btn.textContent = 'Play';
     btn.setAttribute('aria-label', 'Play reply audio');
-    btn.addEventListener('click', () => playReply(url));
+    btn.addEventListener('click', play);
     entry.appendChild(btn);
 }
 
 async function sendMessage(spokenText, fromVoice = false) {
     const text = (spokenText !== undefined ? spokenText : userInput.value).trim();
     if (!text) return;
+
+    // A new directive silences the previous reply.
+    stopAudio();
+    stopSpeech();
 
     // Echo typed input quietly (the user just typed it); announce a voice
     // transcript so the user hears what was understood.
@@ -1478,17 +1772,25 @@ async function sendMessage(spokenText, fromVoice = false) {
         const data = await response.json();
         recordLatency(performance.now() - t0);
 
-        const speak = !!data.audio_url && voiceOut;
-        if (speak) playReply(data.audio_url);
+        const reply = String(data.response ?? '');
+        // Server audio when there is any; otherwise the browser's own voice,
+        // under the same length cap the server applies to its engines.
+        const speakable = !data.audio_url && browserTtsAvailable() && !!reply
+            && reply.length <= (CONFIG.tts_max_chars || 600);
+        const replay = data.audio_url ? () => playReply(data.audio_url)
+                     : speakable ? () => speakText(reply) : null;
+
+        const speak = !!replay && voiceOut;
+        if (speak) replay();
         else setState('SPEAKING');
 
-        typeWriterEffect(`ULTRON: ${data.response}`, 'ai', (entry) => {
-            if (data.audio_url && !voiceOut) {
+        typeWriterEffect(`ULTRON: ${reply}`, 'ai', (entry) => {
+            if (replay && !voiceOut) {
                 // Already announced; do not announce the button as new content.
                 entry.setAttribute('aria-live', 'off');
-                addReplayButton(entry, data.audio_url);
+                addReplayButton(entry, replay);
             }
-            if (!speak) setTimeout(() => { if (!currentAudio) setState('STANDBY'); }, 2000);
+            if (!speak) setTimeout(() => { if (!currentAudio && !speechActive) setState('STANDBY'); }, 2000);
         }, speak);
 
     } catch (error) {
@@ -1515,7 +1817,7 @@ micButton.addEventListener('click', () => toggleMic());
 //   Alt+M       - safe default; matched on e.code so it also works on macOS,
 //                 where Option+M types a character.
 //   Ctrl+Space  - kept from earlier versions.
-//   Escape      - stops any reply audio that is playing.
+//   Escape      - stops any reply that is being spoken.
 document.addEventListener('keydown', function (e) {
     if (e.repeat) return;
     const altM = e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyM';
@@ -1523,15 +1825,39 @@ document.addEventListener('keydown', function (e) {
     if (altM || ctrlSpace) {
         e.preventDefault();
         if (!micButton.disabled) toggleMic();
-    } else if (e.key === 'Escape' && currentAudio) {
+    } else if (e.key === 'Escape' && (currentAudio || speechActive)) {
         stopAudio();
+        stopSpeech();
         announce('Audio stopped.');
     }
 });
 
-if (!micSupported()) {
-    micButton.disabled = true;
-    micButton.title = 'Microphone capture unsupported in this browser';
+// Set up the controls for the modes the server reports. Runs once /config
+// has answered (or failed, leaving the local defaults).
+function applyConfig() {
+    if (CONFIG.model) el('model-chip').textContent = CONFIG.model;
+    el('tts-chip').textContent = CONFIG.tts || '—';
+
+    if (browserStt()) {
+        el('stt-chip').textContent = SpeechRecognitionImpl ? 'browser' : 'browser (n/a)';
+        micButton.disabled = false;
+        if (!SpeechRecognitionImpl) {
+            // Stays focusable so it can say why; clicking it explains again.
+            micButton.setAttribute('aria-disabled', 'true');
+            micButton.title = NO_BROWSER_STT;
+            el('mic-hint').textContent = 'Voice input not available in this browser';
+            // Shown, not announced, at load; pressing the button announces it.
+            log(`[MIC] ${NO_BROWSER_STT}`, 'system');
+        }
+    } else if (!micSupported()) {
+        micButton.disabled = true;
+        micButton.title = 'Microphone capture unsupported in this browser';
+    }
+
+    // Nothing will ever speak: the VOICE OUT toggle would be a dead control.
+    const silent = CONFIG.tts === 'none' || (CONFIG.tts === 'browser' && !synth);
+    voiceToggle.hidden = silent;
+    if (CONFIG.tts === 'browser' && !synth) el('tts-chip').textContent = 'browser (n/a)';
 }
 
 /* Settings toggles */
@@ -1549,7 +1875,7 @@ function renderToggles() {
 voiceToggle.addEventListener('click', () => {
     voiceOut = !voiceOut;
     PREFS.set('ultron_voice_out', voiceOut ? 'on' : 'off');
-    if (!voiceOut) stopAudio();
+    if (!voiceOut) { stopAudio(); stopSpeech(); }
     renderToggles();
 });
 
