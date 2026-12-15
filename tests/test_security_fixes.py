@@ -94,3 +94,10 @@ def test_forget_literal_percent_matches_only_that_fact(isolated_memory):
     assert "purged" in ultron.process_input("forget: 50%")
     mems = isolated_memory.get_all_memories()
     assert "battery" not in mems and "tea" in mems
+
+
+@pytest.mark.parametrize("name", ["ultron_memory.db-journal", "ultron_memory.db-wal", "ultron_memory.db-shm"])
+def test_sqlite_side_files_are_not_readable(tmp_path, monkeypatch, name):
+    (tmp_path / name).write_text("fact", encoding="utf-8")
+    monkeypatch.setattr(settings, "TOOL_ROOT", tmp_path)
+    assert "not readable" in read_file_handler(name)

@@ -31,7 +31,7 @@ DENIED_NAMES = {
 
 DENIED_PATTERNS = [
     ".env.*", "*.key", "*.pem", "*.pfx", "*.p12",
-    "*.db", "*.sqlite", "*.sqlite3",
+    "*.db", "*.sqlite", "*.sqlite3", "*.db-journal", "*.db-wal", "*.db-shm",
     "*_secret*", "*secrets*", "*.credentials",
 ]
 
