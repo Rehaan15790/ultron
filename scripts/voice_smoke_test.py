@@ -8,7 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from elevenlabs import save, ElevenLabs
+from elevenlabs import ElevenLabs, save
+
 from src.config import settings
 
 if not settings.voice_enabled:

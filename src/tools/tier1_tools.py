@@ -8,7 +8,6 @@ import fnmatch
 import os
 
 from src.config import settings
-from src.tools.registry import registry, Tool
 from src.tools.fs_sandbox import (
     DENIED_DIRS,
     SandboxError,
@@ -20,6 +19,7 @@ from src.tools.fs_sandbox import (
     resolve_path,
     sandbox_root,
 )
+from src.tools.registry import Tool, registry
 
 MAX_TREE_DEPTH = 3
 
@@ -40,7 +40,8 @@ def list_files_handler(arg: str) -> str:
         return str(e)
 
     if target.is_file():
-        return f"{relative_display(target)} is a file, not a directory. Size {_human_size(target.stat().st_size)}."
+        size = _human_size(target.stat().st_size)
+        return f"{relative_display(target)} is a file, not a directory. Size {size}."
 
     try:
         entries = sorted(
@@ -167,8 +168,8 @@ def tree_handler(arg: str) -> str:
     if start.is_file():
         return f"{relative_display(start)} is a file, not a directory."
 
-    lines, count = [], 0
-    for dirpath, dirnames, _filenames in os.walk(start):
+    lines = []
+    for count, (dirpath, dirnames, _filenames) in enumerate(os.walk(start), 1):
         dirnames[:] = sorted(d for d in dirnames if d.lower() not in DENIED_DIRS)
 
         relative = os.path.relpath(dirpath, start)
@@ -180,7 +181,6 @@ def tree_handler(arg: str) -> str:
         name = relative_display(start) if depth == 0 else os.path.basename(dirpath)
         lines.append("  " * depth + f"{name}/")
 
-        count += 1
         if count >= settings.FS_MAX_RESULTS:
             lines.append("... truncated")
             break

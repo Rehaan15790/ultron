@@ -1,7 +1,7 @@
-import os
 from pathlib import Path
-from pydantic_settings import BaseSettings, SettingsConfigDict
+
 from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # This machine's TLS is intercepted (antivirus/proxy), so the intercepting CA
 # lives in the Windows trust store but not in certifi's bundle. Libraries that
@@ -79,6 +79,13 @@ class Settings(BaseSettings):
     # so an unbounded store is paid for on every single turn.
     MEMORY_MAX_FACTS: int = Field(40, description="Keep only the newest N facts")
     MEMORY_MAX_FACT_LENGTH: int = Field(300, description="Reject facts longer than this")
+
+    # Anchored to the project root, not the working directory: a relative path
+    # meant launching from anywhere else silently started an empty memory.
+    MEMORY_DB_PATH: Path = Field(
+        Path(__file__).resolve().parent.parent / "ultron_memory.db",
+        description="SQLite file for stored facts",
+    )
 
     # Policy. Tier 0 = read-only, no side effects (clock, telemetry).
     # Tier 1 = read-only filesystem access, confined to TOOL_ROOT.

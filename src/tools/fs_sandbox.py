@@ -101,7 +101,7 @@ def resolve_path(user_path: str, must_exist: bool = True) -> Path:
     try:
         resolved = (root / candidate).resolve()
     except (OSError, ValueError) as e:
-        raise SandboxError(f"Invalid path: {e}")
+        raise SandboxError(f"Invalid path: {e}") from e
 
     # normcase because Windows paths are case-insensitive; comparing raw
     # strings would let a differently-cased prefix slip past.

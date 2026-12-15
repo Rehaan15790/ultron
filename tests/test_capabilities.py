@@ -6,12 +6,11 @@ said what it could actually do, so it improvised. These tests cover the
 deterministic half of the fix: what we tell the model. Model output itself is
 non-deterministic and is not asserted on here.
 """
-import pytest
 
 import src.main as ultron
 from src.config import settings
 from src.core.router import ReflexRouter
-from src.tools.registry import registry, gate, Tool
+from src.tools.registry import Tool, gate, registry
 
 
 def test_block_lists_every_permitted_command():

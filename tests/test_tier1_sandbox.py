@@ -5,16 +5,14 @@ influenced - it can arrive from the user, from a stored memory, or from Deep
 Core's own output - so escaping the sandbox must be impossible, not unlikely.
 """
 import os
-from pathlib import Path
 
 import pytest
 
 import src.main as ultron
 from src.config import settings
 from src.core.router import ReflexRouter
-from src.tools import fs_sandbox
 from src.tools.fs_sandbox import SandboxError, resolve_path
-from src.tools.registry import registry, gate
+from src.tools.registry import registry
 
 
 @pytest.fixture

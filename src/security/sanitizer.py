@@ -1,6 +1,8 @@
-import unicodedata
 import re
+import unicodedata
+
 from src.config import settings
+
 
 class SanitizationError(Exception):
     pass
