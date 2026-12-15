@@ -1,7 +1,10 @@
-"""Local speech-to-text via faster-whisper.
+"""Speech-to-text for /transcribe.
 
-Audio never leaves the machine: the browser records it, POSTs it to this
-process, and Whisper runs on the local GPU (falling back to CPU).
+STT_PROVIDER=local: audio never leaves the machine. The browser records it,
+POSTs it to this process, and faster-whisper runs on the local GPU (falling
+back to CPU). STT_PROVIDER=openai forwards the audio to an OpenAI-compatible
+/audio/transcriptions endpoint instead. STT_PROVIDER=browser leaves speech to
+the HUD and this module is never asked.
 """
 import io
 import os
@@ -112,7 +115,13 @@ class Transcriber:
             audit.log_event("stt.model_load_failed", {"attempts": errors})
             raise RuntimeError("Could not load any speech model. Tried: " + " | ".join(errors))
 
-    def transcribe(self, audio: bytes) -> str:
+    @property
+    def label(self) -> str:
+        if self.model_name:
+            return f"{self.model_name}/{self.device}"
+        return f"{settings.STT_MODEL_CPU}/pending" if settings.STT_DEVICE == "cpu" else "pending"
+
+    def transcribe(self, audio: bytes, filename: str = "") -> str:
         """Decode raw audio bytes (webm/ogg/wav/mp3) to text. Returns '' for silence."""
         model = self.load()
         segments, _info = model.transcribe(
@@ -126,5 +135,43 @@ class Transcriber:
         return " ".join(segment.text for segment in segments).strip()
 
 
-# Singleton - the model is expensive to load, so keep exactly one.
+class CloudTranscriber:
+    """OpenAI-compatible /audio/transcriptions (OpenAI, Groq, ...)."""
+
+    device = "cloud"
+
+    def __init__(self):
+        self._client = None
+        self._lock = threading.Lock()
+
+    @property
+    def label(self) -> str:
+        return f"{settings.STT_MODEL}/cloud"
+
+    def load(self):
+        with self._lock:
+            if self._client is None:
+                from src.llm.providers import openai_client
+                _sdk, self._client = openai_client(settings.STT_BASE_URL, settings.LLM_TIMEOUT)
+            return self._client
+
+    def transcribe(self, audio: bytes, filename: str = "") -> str:
+        # The service detects the container format from the file extension, so
+        # keep the client's extension but nothing else of its filename.
+        ext = Path(filename or "").suffix.lower()
+        name = f"audio{ext}" if ext[1:].isalnum() and len(ext) <= 6 else "audio.webm"
+        kwargs = {"model": settings.STT_MODEL, "file": (name, audio)}
+        if settings.STT_LANGUAGE:
+            kwargs["language"] = settings.STT_LANGUAGE
+        result = self.load().audio.transcriptions.create(**kwargs)
+        return (result if isinstance(result, str) else result.text).strip()
+
+
+# Singletons - the local model is expensive to load, so keep exactly one.
 transcriber = Transcriber()
+cloud_transcriber = CloudTranscriber()
+
+
+def engine():
+    """The transcriber for STT_PROVIDER, or None when the browser does speech."""
+    return {"local": transcriber, "openai": cloud_transcriber}.get(settings.STT_PROVIDER)

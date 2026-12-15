@@ -1,9 +1,10 @@
 import json
 import logging
+from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
-from datetime import datetime, timezone
-from pathlib import Path
+
 from src.config import settings
+
 
 class AuditLogger:
     def __init__(self):
@@ -31,14 +32,23 @@ class AuditLogger:
     def log_event(self, event_type: str, details: dict):
         """
         Logs a security event.
-        event_type: router.decision | tool.allowed | tool.denied | tool.error | ollama.error | model.anomaly
+        event_type: router.decision | tool.allowed | tool.denied | tool.error | llm.error | model.anomaly
         """
         record = {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "event": event_type,
             "details": details
         }
-        self.logger.info(json.dumps(record))
+        self.logger.info(_redact(json.dumps(record, default=str)))
+
+
+def _redact(line: str) -> str:
+    # Error details are str(exception) from SDKs, which can echo a request URL
+    # or header. Scrub every configured secret, whatever the event.
+    for secret in (settings.ANTHROPIC_API_KEY, settings.OPENAI_API_KEY, settings.ELEVENLABS_API_KEY):
+        if secret and len(secret) >= 8:
+            line = line.replace(secret, "[REDACTED]")
+    return line
 
 # Singleton instance
 audit = AuditLogger()

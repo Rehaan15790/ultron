@@ -1,9 +1,11 @@
 import pytest
-from src.security.sanitizer import InputSanitizer, SanitizationError
-from src.core.router import ReflexRouter
-from src.core.history import HistoryManager
-from src.tools.registry import registry, gate, Tool
+
 from src.config import settings
+from src.core.history import HistoryManager
+from src.core.router import ReflexRouter
+from src.security.sanitizer import InputSanitizer, SanitizationError
+from src.tools.registry import Tool, gate, registry
+
 
 # 1. Sanitizer Tests
 def test_sanitizer_strips_invisible_chars():
@@ -62,7 +64,7 @@ def test_gate_denies_unlisted_high_tiers():
 # 5. Registry Safety Tests
 def test_no_forbidden_tools_in_registry():
     # P1 must NOT have open, launch, exec, or shell tools
-    for name in registry._tools.keys():
+    for name in registry._tools:
         assert "open" not in name
         assert "launch" not in name
         assert "shell" not in name

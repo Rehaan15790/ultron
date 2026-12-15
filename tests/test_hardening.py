@@ -2,13 +2,10 @@
 import re
 from pathlib import Path
 
-import pytest
-
 import src.main as ultron
 from src.config import Settings, settings
 from src.core.memory import MemoryManager
 from src.core.sessions import SessionStore
-
 
 INDEX_HTML = Path(__file__).parent.parent / "static" / "index.html"
 
@@ -124,6 +121,7 @@ def test_blank_facts_are_rejected(tmp_path):
 
 def test_audit_handler_rotates():
     from logging.handlers import RotatingFileHandler
+
     from src.security.audit import audit
 
     handlers = [h for h in audit.logger.handlers if isinstance(h, RotatingFileHandler)]
@@ -140,11 +138,11 @@ def test_removed_dead_script_stays_removed():
 
 def test_websocket_pushes_telemetry_not_a_bare_heartbeat():
     from fastapi.testclient import TestClient
+
     from src.server import app
 
-    with TestClient(app) as c:
-        with c.websocket_connect("/ws") as ws:
-            message = ws.receive_json()
+    with TestClient(app, base_url="http://localhost") as c, c.websocket_connect("ws://localhost/ws") as ws:
+        message = ws.receive_json()
     assert message["type"] == "telemetry"
     assert 0 <= message["cpu"] <= 100
     assert 0 < message["ram"] <= 100
@@ -154,3 +152,16 @@ def test_websocket_pushes_telemetry_not_a_bare_heartbeat():
 
 def test_telemetry_interval_is_not_a_busy_loop():
     assert Settings().TELEMETRY_INTERVAL >= 0.5
+
+
+def test_paths_do_not_depend_on_the_working_directory(tmp_path, monkeypatch):
+    from src.config import PROJECT_ROOT
+
+    for key in ("MEMORY_DB_PATH", "AUDIT_LOG_PATH"):  # set by conftest
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.chdir(tmp_path)
+    fresh = Settings()
+    assert fresh.AUDIT_LOG_PATH.is_absolute() and fresh.AUDIT_LOG_PATH.is_relative_to(PROJECT_ROOT)
+    assert fresh.TOOL_ROOT.resolve() == PROJECT_ROOT
+    assert fresh.MEMORY_DB_PATH.parent == PROJECT_ROOT
+    assert not (tmp_path / "logs").exists()

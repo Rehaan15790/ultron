@@ -28,7 +28,15 @@
     /* Type */
     --text:        #d2d4dc;
     --text-dim:    #8b8f9e;
-    --text-mute:   #5a5e6c;
+    /* Was #5a5e6c (3.0:1 on --panel). #7a7e8c is the darkest grey of the same
+       hue that reaches 4.5:1 on every surface it sits on (worst: 4.61:1). */
+    --text-mute:   #7a7e8c;
+    /* Small crimson text (panel indices). --crimson-mid is 3.1:1, too dim for
+       9px text; this is the minimal lift to 4.6:1 on the panel header. */
+    --crimson-text: #ed314b;
+    /* Boundary of the text field: >= 3:1 against both sides (WCAG 1.4.11). */
+    --field-edge:  #c4102a;
+    --focus:       var(--crimson);
 
     /* Structure */
     --hair:        rgba(255, 30, 60, 0.16);
@@ -47,6 +55,38 @@
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
 html, body { height: 100%; }
+
+h1, h2 { font: inherit; }
+
+/* Author display rules (e.g. .toggle) must not resurrect hidden controls. */
+[hidden] { display: none !important; }
+
+/* ---------- Accessibility utilities ---------- */
+
+.sr-only {
+    position: absolute !important;
+    width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%);
+    white-space: nowrap; border: 0;
+}
+
+.skip-link {
+    position: absolute; left: 8px; top: -100px; z-index: 100;
+    padding: 10px 14px;
+    background: var(--carbon); color: var(--text);
+    border: 1px solid var(--crimson);
+    font-family: var(--mono); font-size: 12px; letter-spacing: .08em;
+    text-decoration: none;
+}
+.skip-link:focus { top: 8px; }
+
+/* One visible focus indicator for every interactive element: a 2px crimson
+   outline offset from the control, 4.9-5.3:1 against every surface it can
+   land on. */
+:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+}
 
 body {
     background: var(--void);
@@ -100,7 +140,7 @@ body {
     position: relative; z-index: 2;
     height: 100vh;
     display: grid;
-    grid-template-rows: 44px 1fr 62px;
+    grid-template-rows: auto minmax(0, 1fr) auto;
     gap: 1px;
     background: var(--hair-cold);
 }
@@ -110,8 +150,9 @@ body {
 .toprail {
     background: var(--carbon);
     display: flex; align-items: center;
-    padding: 0 16px; gap: 18px;
+    padding: 0 16px; gap: 6px 18px;
     border-bottom: 1px solid var(--hair);
+    flex-wrap: wrap; min-height: 44px;
 }
 
 .mark { display: flex; align-items: baseline; gap: 10px; }
@@ -128,7 +169,24 @@ body {
 
 .rail-div { width: 1px; height: 18px; background: var(--hair); }
 
-.chips { display: flex; align-items: center; gap: 14px; margin-left: auto; }
+.chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-left: auto; }
+
+/* Settings toggles in the top rail */
+.toggle {
+    display: inline-flex; align-items: center; gap: 6px;
+    min-height: 26px; padding: 0 9px;
+    background: transparent;
+    border: 1px solid var(--hair-bright);
+    border-radius: var(--r);
+    color: var(--text-dim);
+    font-family: var(--mono); font-size: 10px; letter-spacing: .1em;
+    text-transform: uppercase; cursor: pointer;
+}
+.toggle:hover { color: var(--text); border-color: var(--crimson-mid); }
+.toggle .state { color: var(--text-mute); }
+.toggle[aria-pressed="true"] .state { color: var(--crimson); }
+.toggle .state::before { content: "OFF"; }
+.toggle[aria-pressed="true"] .state::before { content: "ON"; }
 
 .chip {
     display: flex; align-items: center; gap: 7px;
@@ -181,13 +239,13 @@ body {
 .bracket.br { bottom: -1px; right: -1px; border-bottom: 1px solid; border-right: 1px solid; }
 
 .panel-head {
-    display: flex; align-items: center; gap: 9px;
-    height: 30px; padding: 0 11px;
+    display: flex; align-items: center; flex-wrap: wrap; gap: 0 9px;
+    min-height: 30px; padding: 0 11px;
     border-bottom: 1px solid var(--hair);
     background: linear-gradient(180deg, rgba(255,30,60,.045), transparent);
 }
 .panel-head .idx {
-    font-family: var(--mono); font-size: 9px; color: var(--crimson-mid);
+    font-family: var(--mono); font-size: 9px; color: var(--crimson-text);
     letter-spacing: .1em;
 }
 .panel-head .title {
@@ -245,7 +303,7 @@ body {
 .reticle .corner-read.b { top: 14px; right: 16px; text-align: right; }
 .reticle .corner-read.c { bottom: 14px; left: 16px; }
 .reticle .corner-read.d { bottom: 14px; right: 16px; text-align: right; }
-.reticle .corner-read i { color: var(--crimson-mid); font-style: normal; }
+.reticle .corner-read i { color: var(--crimson-text); font-style: normal; }
 
 .core-wrap {
     position: relative;
@@ -296,6 +354,7 @@ canvas#coreCanvas {
 }
 .state-main { min-width: 0; }
 #state-label {
+    display: block;
     font-family: var(--sans);
     font-weight: 800; font-size: 26px; letter-spacing: .3em;
     color: var(--crimson); line-height: 1;
@@ -394,7 +453,7 @@ canvas#coreCanvas {
 }
 
 .log-entry .timestamp {
-    color: var(--text-mute); opacity: .55; font-size: 10px;
+    color: var(--text-mute); font-size: 10px;
     margin-right: 3px;
 }
 .log-entry.system { color: var(--text-mute); border-left-color: rgba(120,130,150,.16); }
@@ -403,6 +462,17 @@ canvas#coreCanvas {
 .log-entry.ai     { color: var(--text); border-left-color: var(--crimson-mid); }
 .log-entry.ai .entry-text { color: #ffd9de; }
 .log-entry.alert  { color: var(--amber); border-left-color: rgba(255,176,32,.4); }
+
+#terminal-log:focus-visible { outline-offset: -2px; }
+
+.replay {
+    margin-left: 8px; min-height: 24px; min-width: 24px; padding: 0 8px;
+    background: transparent; color: var(--text-dim);
+    border: 1px solid var(--hair-bright); border-radius: var(--r);
+    font-family: var(--mono); font-size: 10px; letter-spacing: .1em;
+    text-transform: uppercase; cursor: pointer; vertical-align: 1px;
+}
+.replay:hover { color: var(--crimson); border-color: var(--crimson-mid); }
 
 /* Caret on the entry currently typing */
 .entry-text.typing::after {
@@ -421,7 +491,7 @@ canvas#coreCanvas {
     background: var(--carbon);
     border-top: 1px solid var(--hair);
     display: flex; align-items: center; gap: 10px;
-    padding: 0 12px;
+    min-height: 62px; padding: 8px 12px;
 }
 
 .prompt-glyph {
@@ -435,14 +505,18 @@ canvas#coreCanvas {
     display: flex; align-items: center;
     height: 38px;
     background: var(--panel-hi);
-    border: 1px solid var(--hair);
+    border: 1px solid var(--field-edge);
     border-radius: var(--r);
     transition: border-color .18s, box-shadow .18s;
 }
 .field:focus-within {
-    border-color: var(--hair-bright);
+    border-color: var(--crimson);
     box-shadow: var(--glow-crimson);
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
 }
+/* The ring is drawn on the field wrapper instead. */
+#userInput:focus-visible { outline: none; }
 .field > .bracket { position: absolute; width: 7px; height: 7px; border-color: var(--hair-bright); }
 
 #userInput {
@@ -483,6 +557,23 @@ canvas#coreCanvas {
 }
 .btn.exec:hover:not(:disabled) { color: #fff; border-color: var(--crimson); }
 
+/* Browser speech recognition missing (Firefox): the button stays focusable so
+   it can explain itself, but reads as unavailable by shape as well as tone. */
+.btn.mic[aria-disabled="true"] {
+    border-style: dashed; color: var(--text-mute); cursor: not-allowed;
+}
+.btn.mic[aria-disabled="true"]:hover { color: var(--text-dim); box-shadow: none; }
+
+.btn.mic .ico-stop { display: none; }
+.btn.mic .rec-dot { display: none; }
+/* Recording is shown by shape and text as well as colour: the icon becomes a
+   stop square, a REC tag appears and the fill inverts (dark on bright). */
+.btn.mic.recording .ico-mic { display: none; }
+.btn.mic.recording .ico-stop { display: block; }
+.btn.mic.recording .rec-dot {
+    display: inline; font-family: var(--mono); font-size: 9px;
+    letter-spacing: .12em; padding: 1px 4px; border: 1px solid currentColor;
+}
 .btn.mic.recording {
     color: #0a0004;
     background: linear-gradient(180deg, #ff4d66, var(--crimson));
@@ -498,6 +589,8 @@ canvas#coreCanvas {
     font-family: var(--mono); font-size: 9px; color: var(--text-mute);
     letter-spacing: .1em; padding-right: 2px;
 }
+.hintkey { text-transform: uppercase; }
+.hintkey kbd { font: inherit; }
 
 /* ---------- Responsive ---------- */
 
@@ -505,57 +598,129 @@ canvas#coreCanvas {
     .stage { grid-template-columns: 1fr 380px; }
     .state-metrics .metric:nth-child(3) { display: none; }
 }
+/* Narrow or short viewports (phones, and desktop at 200-400% zoom): stop
+   pinning everything into one screen and let the page scroll vertically, so
+   content reflows instead of being clipped or scrolling sideways (1.4.10). */
+@media (max-width: 900px), (max-height: 560px) {
+    html, body { height: auto; }
+    body { overflow: auto; overflow-x: hidden; }
+    .shell { height: auto; min-height: 100vh; grid-template-rows: auto auto auto; }
+    .stage { grid-template-columns: 1fr; grid-template-rows: auto; }
+    .rail { grid-template-rows: auto auto; }
+    .core-stage { min-height: 240px; }
+    .core-wrap { width: min(72vw, 300px); height: min(72vw, 300px); }
+    .state-block { flex-wrap: wrap; }
+    .state-metrics { margin-left: 0; flex-wrap: wrap; gap: 12px 22px; }
+    .telemetry-body { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); }
+    .feed-panel { height: 60vh; min-height: 220px; }
+    .cmdbar { flex-wrap: wrap; }
+    .field { flex: 1 1 100%; min-height: 38px; height: auto; }
+    .cmdbar .btn { flex: 1 1 auto; justify-content: center; }
+    .prompt-glyph { display: none; }
+    .toprail .rail-div { display: none; }
+    .toprail { padding: 8px 12px; }
+}
 @media (max-width: 900px) {
-    .stage { grid-template-columns: 1fr; grid-template-rows: minmax(0,1fr) minmax(0,1fr); }
-    .rail { grid-template-rows: auto minmax(0,1fr); }
-    .chips .chip.opt { display: none; }
+    .state-metrics .metric:nth-child(3) { display: block; }
+}
+@media (max-width: 480px) {
+    #state-label { font-size: 22px; letter-spacing: .22em; }
+}
+
+/* ---------- Reduced motion ---------- */
+/* Applies when the OS asks for it, or when the in-page MOTION toggle is off
+   (html.reduce-motion). The particle field is drawn as a still frame by JS. */
+@media (prefers-reduced-motion: reduce) {
+    html:not(.full-motion) *, html:not(.full-motion) *::before, html:not(.full-motion) *::after {
+        animation: none !important; transition: none !important;
+    }
+    html:not(.full-motion) .scanline { display: none; }
+}
+html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after {
+    animation: none !important; transition: none !important;
+}
+html.reduce-motion .scanline { display: none; }
+
+/* ---------- Forced colours (Windows High Contrast) ---------- */
+
+@media (forced-colors: active) {
+    .btn, .toggle, .replay, .field { border: 1px solid ButtonText; }
+    .btn:disabled, .btn[aria-disabled="true"] { border-color: GrayText; color: GrayText; }
+    :focus-visible, .field:focus-within { outline: 3px solid Highlight; }
+    .btn.mic.recording {
+        forced-color-adjust: none;
+        background: Highlight; color: HighlightText; border-color: HighlightText;
+    }
+    .toggle[aria-pressed="true"] { border-width: 2px; }
+    .metric .bar span, .gauge-row .track i, .led {
+        forced-color-adjust: none; background: Highlight;
+    }
+    .skip-link { border-color: LinkText; }
+    .entry-text.typing::after { background: CanvasText; }
 }
 </style>
 </head>
 <body>
 
-<div class="substrate"></div>
-<div class="scanline"></div>
+<a class="skip-link" href="#userInput">Skip to directive input</a>
+
+<div class="substrate" aria-hidden="true"></div>
+<div class="scanline" aria-hidden="true"></div>
+
+<!-- Screen-reader announcements. Polite for status changes, assertive for
+     errors. The visible feed is itself a polite log (see makeEntry). -->
+<div id="sr-status" class="sr-only" role="status" aria-live="polite"></div>
+<div id="sr-alert" class="sr-only" role="alert" aria-live="assertive"></div>
 
 <div class="shell">
 
     <!-- ======================= TOP RAIL ======================= -->
     <header class="toprail">
-        <div class="mark">
+        <h1 class="mark">
             <span class="glyph">ULTRON</span>
             <span class="sub">Sentient Core</span>
-        </div>
-        <div class="rail-div"></div>
+        </h1>
+        <div class="rail-div" aria-hidden="true"></div>
         <div class="chip">
-            <span class="led" id="link-led"></span>
+            <span class="led" id="link-led" aria-hidden="true"></span>
             <span class="k">Link</span><span class="v hot" id="link-state">INIT</span>
         </div>
 
         <div class="chips">
             <div class="chip opt"><span class="k">Model</span><span class="v" id="model-chip">—</span></div>
-            <div class="chip opt"><span class="k">Speech</span><span class="v cold" id="stt-chip">—</span></div>
+            <div class="chip opt"><span class="k" aria-hidden="true">STT</span><span class="sr-only">Speech input</span><span class="v cold" id="stt-chip">—</span></div>
+            <div class="chip opt"><span class="k" aria-hidden="true">TTS</span><span class="sr-only">Speech output</span><span class="v cold" id="tts-chip">—</span></div>
             <div class="chip"><span class="k">Session</span><span class="v" id="session-chip">—</span></div>
             <div class="chip"><span class="k">Uptime</span><span class="v warm" id="uptime-chip">00:00:00</span></div>
-            <div class="rail-div"></div>
-            <div class="chip"><span class="k">T</span><span class="v" id="clock">00:00:00</span></div>
+            <div class="rail-div" aria-hidden="true"></div>
+            <div class="chip"><span class="k" aria-hidden="true">T</span><span class="sr-only">Clock</span><span class="v" id="clock">00:00:00</span></div>
+            <div class="rail-div" aria-hidden="true"></div>
+            <button type="button" class="toggle" id="voiceToggle" aria-pressed="true">
+                Voice out <span class="state" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="toggle" id="motionToggle" aria-pressed="true">
+                Motion <span class="state" aria-hidden="true"></span>
+            </button>
         </div>
     </header>
 
     <!-- ======================= STAGE ======================= -->
-    <main class="stage">
+    <main class="stage" id="main">
 
         <!-- ---------- CORE ---------- -->
-        <section class="panel core-panel">
-            <i class="bracket tl"></i><i class="bracket tr"></i>
-            <i class="bracket bl"></i><i class="bracket br"></i>
+        <section class="panel core-panel" aria-labelledby="core-title">
+            <i class="bracket tl" aria-hidden="true"></i><i class="bracket tr" aria-hidden="true"></i>
+            <i class="bracket bl" aria-hidden="true"></i><i class="bracket br" aria-hidden="true"></i>
 
             <div class="panel-head">
-                <span class="idx">01</span>
-                <span class="title">Core Visualiser</span>
-                <span class="meter">PARTICLE FIELD <b id="particle-count">0</b> / THERMAL <b id="thermal">NOMINAL</b></span>
+                <span class="idx" aria-hidden="true">01</span>
+                <h2 class="title" id="core-title">Core Visualiser</h2>
+                <span class="meter" aria-hidden="true">PARTICLE FIELD <b id="particle-count">0</b> / THERMAL <b id="thermal">NOMINAL</b></span>
             </div>
 
-            <div class="core-stage">
+            <!-- Purely decorative: the particle field and the readouts drawn
+                 around it change many times a second. -->
+            <div class="core-stage" aria-hidden="true">
                 <div class="reticle">
                     <div class="h"></div><div class="v"></div>
                     <div class="tick t1"></div><div class="tick t2"></div>
@@ -578,89 +743,101 @@ canvas#coreCanvas {
 
             <div class="state-block">
                 <div class="state-main">
-                    <div id="state-label">STANDBY</div>
-                    <div id="state-subtext">AWAITING DIRECTIVE</div>
+                    <p><span class="sr-only">Core state: </span><span id="state-label">STANDBY</span></p>
+                    <p id="state-subtext">AWAITING DIRECTIVE</p>
                 </div>
+                <!-- Not live regions: these change many times a second. They
+                     are plain text so they can be read on demand. -->
                 <div class="state-metrics">
                     <div class="metric">
                         <div class="lbl">Neural Sync</div>
                         <div class="val hot" id="sync-val">—</div>
-                        <div class="bar"><span id="sync-bar"></span></div>
+                        <div class="bar" aria-hidden="true"><span id="sync-bar"></span></div>
                     </div>
                     <div class="metric">
                         <div class="lbl">Signal</div>
                         <div class="val cold" id="signal-val">—</div>
-                        <div class="bar"><span class="cold" id="signal-bar"></span></div>
+                        <div class="bar" aria-hidden="true"><span class="cold" id="signal-bar"></span></div>
                     </div>
                     <div class="metric">
-                        <div class="lbl">Last Latency</div>
+                        <div class="lbl">Latency · First / Total</div>
                         <div class="val warm" id="latency-val">—</div>
-                        <div class="bar"><span class="warm" id="latency-bar"></span></div>
+                        <div class="bar" aria-hidden="true"><span class="warm" id="latency-bar"></span></div>
                     </div>
                 </div>
             </div>
         </section>
 
         <!-- ---------- RAIL ---------- -->
-        <aside class="rail">
+        <div class="rail">
 
-            <section class="panel">
-                <i class="bracket tl"></i><i class="bracket br"></i>
+            <section class="panel" aria-labelledby="telemetry-title">
+                <i class="bracket tl" aria-hidden="true"></i><i class="bracket br" aria-hidden="true"></i>
                 <div class="panel-head">
-                    <span class="idx">02</span>
-                    <span class="title">Host Telemetry</span>
+                    <span class="idx" aria-hidden="true">02</span>
+                    <h2 class="title" id="telemetry-title">Host Telemetry</h2>
                     <span class="meter">FEED <b id="feed-mode">—</b></span>
                 </div>
+                <!-- Refreshed every 2s: deliberately NOT a live region. Each
+                     readout carries its unit so it reads correctly on demand. -->
                 <div class="telemetry-body">
                     <div class="gauge-row">
                         <div class="gl"><span>Processor</span><span class="gv" id="cpu-stat">--%</span></div>
-                        <div class="track"><i id="cpu-track"></i></div>
+                        <div class="track" aria-hidden="true"><i id="cpu-track"></i></div>
                     </div>
                     <div class="gauge-row">
                         <div class="gl"><span>Memory</span><span class="gv" id="mem-stat">--%</span></div>
-                        <div class="track"><i class="cold" id="mem-track"></i></div>
+                        <div class="track" aria-hidden="true"><i class="cold" id="mem-track"></i></div>
                     </div>
                     <div class="gauge-row">
                         <div class="gl"><span>Directives</span><span class="gv" id="msg-count">0</span></div>
-                        <div class="track"><i class="warm" id="msg-track"></i></div>
+                        <div class="track" aria-hidden="true"><i class="warm" id="msg-track"></i></div>
                     </div>
                     <div class="gauge-row">
                         <div class="gl"><span>Voice I/O</span><span class="gv" id="voice-state">IDLE</span></div>
-                        <div class="track"><i id="voice-track"></i></div>
+                        <div class="track" aria-hidden="true"><i id="voice-track"></i></div>
                     </div>
                 </div>
             </section>
 
-            <section class="panel feed-panel">
-                <i class="bracket tr"></i><i class="bracket bl"></i>
+            <section class="panel feed-panel" aria-labelledby="feed-title">
+                <i class="bracket tr" aria-hidden="true"></i><i class="bracket bl" aria-hidden="true"></i>
                 <div class="panel-head">
-                    <span class="idx">03</span>
-                    <span class="title">Neural Feed</span>
+                    <span class="idx" aria-hidden="true">03</span>
+                    <h2 class="title" id="feed-title">Neural Feed</h2>
                     <span class="meter">STREAM <b id="stream-state">OPEN</b></span>
                 </div>
-                <div class="techline"></div>
-                <div id="terminal-log"></div>
+                <div class="techline" aria-hidden="true"></div>
+                <!-- tabindex so keyboard users can scroll the history. -->
+                <div id="terminal-log" role="log" aria-live="polite" aria-relevant="additions"
+                     aria-labelledby="feed-title" tabindex="0"></div>
             </section>
 
-        </aside>
+        </div>
     </main>
 
     <!-- ======================= COMMAND BAR ======================= -->
-    <footer class="cmdbar">
-        <span class="prompt-glyph">&gt;_</span>
+    <footer>
+    <form class="cmdbar" id="cmdForm" aria-label="Directive console" autocomplete="off">
+        <span class="prompt-glyph" aria-hidden="true">&gt;_</span>
+        <label for="userInput" class="sr-only">Directive</label>
         <div class="field">
-            <i class="bracket tl"></i><i class="bracket br"></i>
+            <i class="bracket tl" aria-hidden="true"></i><i class="bracket br" aria-hidden="true"></i>
             <input type="text" id="userInput" placeholder="ENTER DIRECTIVE" autocomplete="off" spellcheck="false">
         </div>
-        <span class="hintkey">CTRL+SPACE</span>
-        <button id="micButton" class="btn mic" onclick="toggleMic()" title="Voice input (Ctrl+Space)">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="square"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
+        <span class="hintkey" id="mic-hint">Voice: <kbd>ALT+M</kbd> / <kbd>CTRL+SPACE</kbd></span>
+        <button type="button" id="micButton" class="btn mic" aria-pressed="false"
+                aria-keyshortcuts="Alt+M Control+Space" aria-describedby="mic-hint">
+            <svg class="ico-mic" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="square"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
+            <svg class="ico-stop" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="6" width="12" height="12"/></svg>
             <span id="mic-label">Speak</span>
+            <span class="rec-dot" aria-hidden="true">REC</span>
         </button>
-        <button class="btn exec" onclick="sendMessage()" title="Transmit">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="square"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg>
+        <button type="submit" class="btn exec">
+            <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="square"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg>
             Execute
         </button>
+    </form>
     </footer>
 
 </div>
@@ -689,7 +866,35 @@ const SESSION_ID = (() => {
 })();
 
 const BOOT_TIME = Date.now();
+
+/* User preferences, persisted per browser. */
+const PREFS = {
+    get(key) { try { return localStorage.getItem(key); } catch (e) { return null; } },
+    set(key, v) { try { localStorage.setItem(key, v); } catch (e) { /* private mode */ } }
+};
+
+// Voice out: replies are spoken only if this is on. Default on (the HUD is a
+// voice assistant), but audio still only ever plays in response to something
+// the user did (a typed directive or a voice capture).
+let voiceOut = PREFS.get('ultron_voice_out') !== 'off';
+
+// Motion: 'reduce' | 'full' | null (follow the OS setting).
+const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+let motionPref = PREFS.get('ultron_motion');
+function reducedMotion() {
+    return motionPref === 'reduce' || (motionPref !== 'full' && motionQuery.matches);
+}
 let directiveCount = 0;
+
+// Which voice and model modes the server runs, from GET /config. Until it
+// answers (or if it cannot), behave as the local default: record and POST to
+// /transcribe, play whatever audio_url /chat returns.
+const CONFIG = { stt: 'local', tts: '', llm_provider: '', model: '', tts_max_chars: 600, language: '' };
+const configReady = fetch('/config')
+    .then(r => r.ok ? r.json() : {})
+    .then(cfg => { Object.assign(CONFIG, cfg || {}); })
+    .catch(() => { /* keep the defaults */ })
+    .then(() => applyConfig());
 
 /* ============================================================
    2. ELEMENT REFERENCES
@@ -705,7 +910,6 @@ const cpuStat      = document.getElementById('cpu-stat');
 const memStat      = document.getElementById('mem-stat');
 const clockEl      = document.getElementById('clock');
 const micButton    = document.getElementById('micButton');
-const micLabel     = document.getElementById('mic-label');
 
 const rings = [
     document.getElementById('ring1'),
@@ -783,7 +987,36 @@ class Ember {
 for (let i = 0; i < 300; i++) particles.push(new Ember());
 el('particle-count').textContent = String(particles.length);
 
+let animating = false;
+
 function animate() {
+    if (reducedMotion()) { animating = false; renderStill(); return; }
+    animating = true;
+    drawFrame();
+    requestAnimationFrame(animate);
+}
+
+function startAnimation() {
+    if (!animating) animate();
+}
+
+// Reduced motion: no animation loop at all. Draw one still frame of the
+// field (advanced a few dozen steps so it looks like a field, not a dot),
+// with the rings lit according to the current state.
+function renderStill() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    for (let i = 0; i < 40; i++) particles.forEach(p => p.update());
+    ctx.globalCompositeOperation = 'lighter';
+    particles.forEach(p => p.draw());
+    ctx.globalCompositeOperation = 'source-over';
+    rings.forEach(ring => {
+        ring.style.transform = '';
+        ring.classList.toggle('active', currentState !== 'STANDBY');
+    });
+    renderCoreReadouts();
+}
+
+function drawFrame() {
     // Fade the previous frame by removing alpha rather than painting black
     // over it. Painting black leaves an opaque square sitting on top of the
     // panel and hides the rings behind the canvas.
@@ -804,7 +1037,6 @@ function animate() {
     });
 
     if (frameCount % 6 === 0) renderCoreReadouts();
-    requestAnimationFrame(animate);
 }
 
 // Core readouts are derived from the live animation state, not invented:
@@ -828,7 +1060,7 @@ function renderCoreReadouts() {
     el('voice-track').style.right = (100 - sig) + '%';
 }
 
-animate();
+startAnimation();
 
 /* ============================================================
    4. STATE MACHINE
@@ -847,6 +1079,7 @@ function setState(state) {
     stateSubtext.innerText = SUBTEXTS[state] || '';
     el('voice-state').textContent = state === 'LISTENING' ? 'CAPTURE' : state === 'SPEAKING' ? 'OUTPUT' : 'IDLE';
     log(`[CORE] State transition :: ${state}`, 'system');
+    if (reducedMotion()) renderStill();
 }
 
 /* ============================================================
@@ -877,7 +1110,9 @@ function renderStats(s) {
     el('mem-track').style.right = (100 - (ram ?? 0)) + '%';
 
     if (s.model) el('model-chip').textContent = s.model;
-    if (s.stt)   el('stt-chip').textContent   = s.stt;
+    // Browser speech is described by applyConfig (it knows whether this
+    // browser can actually do it); the server only knows the setting.
+    if (s.stt && CONFIG.stt !== 'browser') el('stt-chip').textContent = s.stt;
 }
 
 // Telemetry arrives over a single push connection rather than an HTTP
@@ -945,9 +1180,18 @@ connectStats();
 // the contents of any file read via 'read:'. Interpolating that into
 // innerHTML meant a file containing <img src=x onerror=...> executed
 // script in the HUD as soon as Ultron read it aloud.
-function makeEntry(type, text) {
+//
+// Screen readers: the feed is a polite role="log". Entries that are only
+// machine chatter (state transitions, boot lines, the echo of what you just
+// typed) are inserted with aria-live="off" so they stay readable in the
+// history but are not announced. Alerts are announced assertively through
+// #sr-alert instead, so they are not read twice.
+const QUIET_TYPES = new Set(['system', 'alert']);
+
+function makeEntry(type, text, opts = {}) {
     const entry = document.createElement('div');
     entry.className = `log-entry ${type}`;
+    if (opts.quiet ?? QUIET_TYPES.has(type)) entry.setAttribute('aria-live', 'off');
 
     const stamp = document.createElement('span');
     stamp.className = 'timestamp';
@@ -970,18 +1214,41 @@ function appendEntry(entry) {
     terminalLog.scrollTop = terminalLog.scrollHeight;
 }
 
-function log(message, type = 'system') {
-    appendEntry(makeEntry(type, message).entry);
+function log(message, type = 'system', opts = {}) {
+    const { entry } = makeEntry(type, message, opts);
+    appendEntry(entry);
+    if (type === 'alert') announce(message, true);
+    return entry;
 }
 
-function typeWriterEffect(text, type, callback, hasAudio = false) {
-    const { entry, body } = makeEntry(type, hasAudio ? text : '');
-    appendEntry(entry);
+// Announce through the off-screen live regions. Clearing first, then setting
+// on the next tick, makes a repeated identical message announce again.
+function announce(message, assertive = false) {
+    const region = el(assertive ? 'sr-alert' : 'sr-status');
+    region.textContent = '';
+    setTimeout(() => { region.textContent = message; }, 60);
+}
 
-    if (hasAudio) {
-        if (callback) callback();
-        return;
+function typeWriterEffect(text, type, callback, instant = false) {
+    instant = instant || reducedMotion();
+    const { entry, body } = makeEntry(type, instant ? text : '');
+
+    if (instant) {
+        appendEntry(entry);
+        if (callback) callback(entry);
+        return entry;
     }
+
+    // The complete text goes into the log at once in an off-screen copy, so
+    // a screen reader announces the whole reply exactly once. The visible
+    // copy that types itself out is hidden from assistive tech, otherwise
+    // every tick would be re-announced.
+    const spoken = document.createElement('span');
+    spoken.className = 'sr-only';
+    spoken.textContent = text;
+    body.setAttribute('aria-hidden', 'true');
+    entry.appendChild(spoken);
+    appendEntry(entry);
 
     // Type it out a character at a time. One timer for the whole
     // string rather than a fresh setTimeout per character.
@@ -996,13 +1263,15 @@ function typeWriterEffect(text, type, callback, hasAudio = false) {
         if (i >= text.length) {
             clearInterval(timer);
             body.classList.remove('typing');
-            if (callback) callback();
+            if (callback) callback(entry);
         }
     }, TYPE_TICK_MS);
+    return entry;
 }
 
 /* ============================================================
-   7. VOICE INPUT  (local Whisper via /transcribe)
+   7. VOICE INPUT  (MediaRecorder -> /transcribe for local Whisper or a
+      cloud API; the browser's own recogniser when STT_PROVIDER=browser)
    ============================================================ */
 
 let mediaRecorder = null;
@@ -1019,8 +1288,20 @@ function micSupported() {
     return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
 }
 
+const SpeechRecognitionImpl = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+const NO_BROWSER_STT = 'Voice input is not available in this browser. Use Chrome, Edge or Safari, or type your directive.';
+
+function browserStt() { return CONFIG.stt === 'browser'; }
+
 async function toggleMic() {
     if (isRecording) { stopRecording(); return; }
+    await configReady;
+    // Do not capture the assistant's own voice, or answer an old directive
+    // over the new one.
+    abortChat();
+    stopAudio();
+    stopSpeech();
+    if (browserStt()) { startRecognition(); return; }
     if (!micSupported()) {
         log('[MIC] Audio capture unsupported in this browser.', 'alert');
         return;
@@ -1035,9 +1316,11 @@ async function toggleMic() {
 }
 
 function resetMicButton() {
+    const wasRecording = micButton.getAttribute('aria-pressed') === 'true';
     isRecording = false;
     micButton.classList.remove('recording');
-    micLabel.textContent = 'Speak';
+    micButton.setAttribute('aria-pressed', 'false');
+    if (wasRecording) announce('Recording stopped.');
 }
 
 function releaseStream() {
@@ -1060,8 +1343,9 @@ async function startRecording() {
 
     isRecording = true;
     micButton.classList.add('recording');
-    micLabel.textContent = 'Stop';
+    micButton.setAttribute('aria-pressed', 'true');
     setState('LISTENING');
+    announce('Recording. Speak now. Press Alt+M or the Speak button again to stop.');
 
     watchForSilence();
     setTimeout(() => { if (isRecording) stopRecording(); }, MAX_UTTERANCE_MS);
@@ -1103,10 +1387,149 @@ function watchForSilence() {
 
 function stopRecording() {
     if (!isRecording) return;
+    if (recognition) {
+        // Ends the capture; the recogniser still delivers what it heard and
+        // then fires onend, which tidies up.
+        try { recognition.stop(); } catch (e) { /* already stopping */ }
+        return;
+    }
     isRecording = false;
     micLevel = null;
     if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop();
     resetMicButton();
+}
+
+/* ---- Browser speech recognition (Web Speech API) ---- */
+
+let recognition = null;
+let levelStream = null;
+
+const RECOGNITION_ERRORS = {
+    'not-allowed':            'Microphone permission was denied. Allow microphone access for this page, or type your directive.',
+    'service-not-allowed':    'This browser blocked its speech service. Type your directive instead.',
+    'no-speech':              'No speech detected. Try again, or type your directive.',
+    'audio-capture':          'No microphone was found. Check that one is connected, or type your directive.',
+    'network':                'Voice input needs a network connection: this browser sends audio to its speech service. Check the connection, or type your directive.',
+    'language-not-supported': 'This browser cannot recognise speech in the configured language. Type your directive instead.'
+};
+
+function startRecognition() {
+    if (!SpeechRecognitionImpl) {
+        log(`[MIC] ${NO_BROWSER_STT}`, 'alert');
+        userInput.focus();
+        return;
+    }
+
+    const rec = new SpeechRecognitionImpl();
+    rec.lang = CONFIG.language || navigator.language || 'en-US';
+    rec.continuous = false;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+
+    let finalText = '';
+    let failed = false;
+
+    rec.onresult = (event) => {
+        let interim = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+            const result = event.results[i];
+            if (result.isFinal) finalText += result[0].transcript;
+            else interim += result[0].transcript;
+        }
+        // Show what is being heard in the field as it arrives.
+        userInput.value = (finalText + interim).trim();
+    };
+
+    rec.onerror = (event) => {
+        if (event.error === 'aborted') return;   // we cancelled it
+        failed = true;
+        const msg = RECOGNITION_ERRORS[event.error] || `Voice input failed (${event.error}). Type your directive instead.`;
+        log(`[MIC] ${msg}`, 'alert');
+    };
+
+    rec.onend = () => {
+        if (recognition !== rec) return;
+        recognition = null;
+        isRecording = false;
+        micLevel = null;
+        stopLevelMeter();
+        resetMicButton();
+
+        const text = finalText.trim();
+        if (text) {
+            userInput.value = '';
+            sendMessage(text, true);
+            return;
+        }
+        userInput.value = '';
+        if (!failed) log('[MIC] No speech detected.', 'alert');
+        setState('STANDBY');
+    };
+
+    recognition = rec;
+    try {
+        rec.start();
+    } catch (err) {
+        recognition = null;
+        log(`[MIC] Voice input failed to start :: ${err.message}`, 'alert');
+        return;
+    }
+
+    isRecording = true;
+    micButton.classList.add('recording');
+    micButton.setAttribute('aria-pressed', 'true');
+    setState('LISTENING');
+    announce('Listening. Speak now. Press Alt+M or the Speak button again to stop.');
+    startLevelMeter();
+}
+
+// Cancel without submitting anything.
+function abortRecognition() {
+    if (!recognition) return;
+    try { recognition.abort(); } catch (e) { /* already ended */ }
+}
+
+// The recogniser exposes no audio, so the particle field gets its level from
+// a separate microphone stream. Optional: if it is refused or fails, voice
+// input works the same and the field just animates on its own.
+async function startLevelMeter() {
+    if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return;
+    let stream;
+    try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e) {
+        return;
+    }
+    if (!isRecording || !recognition) { stream.getTracks().forEach(t => t.stop()); return; }
+    levelStream = stream;
+
+    let actx;
+    try {
+        actx = new (window.AudioContext || window.webkitAudioContext)();
+    } catch (e) {
+        stopLevelMeter();
+        return;
+    }
+    const analyser = actx.createAnalyser();
+    analyser.fftSize = 1024;
+    actx.createMediaStreamSource(stream).connect(analyser);
+    const buffer = new Float32Array(analyser.fftSize);
+
+    (function poll() {
+        if (levelStream !== stream) { actx.close().catch(() => {}); return; }
+        analyser.getFloatTimeDomainData(buffer);
+        let sum = 0;
+        for (let i = 0; i < buffer.length; i++) sum += buffer[i] * buffer[i];
+        micLevel = Math.min(1 + Math.sqrt(sum / buffer.length) * 12, 2.2);
+        requestAnimationFrame(poll);
+    })();
+}
+
+function stopLevelMeter() {
+    if (levelStream) {
+        levelStream.getTracks().forEach(t => t.stop());
+        levelStream = null;
+    }
 }
 
 async function handleRecordingStopped() {
@@ -1122,6 +1545,7 @@ async function handleRecordingStopped() {
 
     setState('THINKING');
     micButton.disabled = true;
+    announce('Transcribing.');
 
     try {
         const form = new FormData();
@@ -1144,7 +1568,7 @@ async function handleRecordingStopped() {
             setState('STANDBY');
             return;
         }
-        sendMessage(text);
+        sendMessage(text, true);
     } catch (err) {
         log(`[MIC] Transcription error :: ${err.message}`, 'alert');
         setState('STANDBY');
@@ -1157,18 +1581,258 @@ async function handleRecordingStopped() {
    8. COMMAND TRANSMISSION & AUDIO PLAYBACK
    ============================================================ */
 
-function recordLatency(ms) {
-    el('latency-val').textContent = ms < 1000 ? `${Math.round(ms)}ms` : `${(ms/1000).toFixed(1)}s`;
+function fmtMs(ms) {
+    return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms/1000).toFixed(1)}s`;
+}
+
+// ms is time to the first token (or the whole reply, for /chat); total, when
+// given, is the time to the end of a streamed reply.
+function recordLatency(ms, total) {
+    el('latency-val').textContent = total === undefined ? fmtMs(ms) : `${fmtMs(ms)} / ${fmtMs(total)}`;
     // Scale the bar against a 10s ceiling.
     const pct = Math.min(100, (ms / 10000) * 100);
     el('latency-bar').style.right = (100 - pct) + '%';
 }
 
-async function sendMessage(spokenText) {
+let currentAudio = null;
+
+function stopAudio() {
+    if (!currentAudio) return;
+    currentAudio.pause();
+    currentAudio.remove();
+    currentAudio = null;
+    setState('STANDBY');
+}
+
+// Only ever called from playback the user asked for: the reply to a directive
+// they just sent, or the replay button. Never on load or on a timer.
+function playReply(url) {
+    stopAudio();
+    const audio = new Audio(url);
+    audio.volume = 0.8;
+    audio.hidden = true;
+    document.body.appendChild(audio);
+    currentAudio = audio;
+    setState('SPEAKING');
+
+    audio.play().catch(e => {
+        log(`[AUDIO] Playback blocked :: ${e.message}`, 'alert');
+        if (currentAudio === audio) stopAudio();
+    });
+    audio.onended = () => { if (currentAudio === audio) stopAudio(); };
+}
+
+/* ---- Browser speech synthesis (TTS_PROVIDER=browser) ---- */
+
+const synth = window.speechSynthesis || null;
+const VOICE_PITCH = 0.7;
+const VOICE_RATE = 0.95;
+// Deep English voices, best first. Names differ per OS and browser.
+const PREFERRED_VOICES = [
+    /\bDaniel\b/i, /Google UK English Male/i, /Microsoft Guy/i, /Microsoft David/i,
+    /Microsoft Ryan/i, /Microsoft Christopher/i, /Microsoft Mark/i, /\bAlex\b/i,
+    /\bArthur\b/i, /\bFred\b/i, /\bmale\b/i
+];
+let ttsVoice = null;
+let speechActive = false;
+let speechToken = 0;        // bumped on every cancel; stale callbacks ignore themselves
+let speechWatchdog = null;
+
+function pickVoice() {
+    if (!synth) return;
+    const english = synth.getVoices().filter(v => /^en([-_]|$)/i.test(v.lang || ''));
+    ttsVoice = null;
+    for (const pattern of PREFERRED_VOICES) {
+        ttsVoice = english.find(v => pattern.test(v.name));
+        if (ttsVoice) break;
+    }
+    // Otherwise the browser default (null), unless it is not English.
+    if (!ttsVoice && english.length && !english.some(v => v.default)) ttsVoice = english[0];
+}
+
+if (synth) {
+    // Chrome loads voices asynchronously; Safari and Firefox mostly have them now.
+    pickVoice();
+    if (synth.addEventListener) synth.addEventListener('voiceschanged', pickVoice);
+    else synth.onvoiceschanged = pickVoice;
+}
+
+// Chrome stops a long utterance after ~15 seconds, so speak a reply as a
+// queue of sentence-sized utterances. Overlong sentences break at a comma or
+// a space.
+function speechChunks(text, max = 200) {
+    const out = [];
+    for (let s of text.replace(/\s+/g, ' ').trim().split(/(?<=[.!?…])\s+/)) {
+        while (s.length > max) {
+            let cut = s.lastIndexOf(', ', max);
+            if (cut < max / 3) cut = s.lastIndexOf(' ', max);
+            if (cut < max / 3) cut = max;
+            out.push(s.slice(0, cut + 1).trim());
+            s = s.slice(cut + 1).trim();
+        }
+        if (s) out.push(s);
+    }
+    return out;
+}
+
+function browserTtsAvailable() {
+    return CONFIG.tts === 'browser' && !!synth && typeof window.SpeechSynthesisUtterance === 'function';
+}
+
+// An open speech queue: sentences are queued as they arrive (a streamed
+// reply starts speaking before it is finished), and end() says no more are
+// coming. Any stopSpeech() makes the whole queue stale. Only ever started for
+// a reply the user just asked for, or the Play button.
+function speechQueue() {
+    stopAudio();
+    stopSpeech();
+    const token = ++speechToken;
+    const live = () => token === speechToken;
+    let pending = 0;      // utterances queued and not yet ended
+    let closed = false;   // end() was called
+    let started = false;
+
+    const finish = () => {
+        if (!live()) return;
+        clearTimeout(speechWatchdog);
+        speechActive = false;
+        setState('STANDBY');
+    };
+
+    function queue(text) {
+        if (!live() || closed) return;
+        for (const chunk of speechChunks(text)) {
+            if (!started) {
+                started = true;
+                speechActive = true;
+                if (currentState !== 'SPEAKING') setState('SPEAKING');
+                // Some systems have no speech engine at all and never start;
+                // do not leave the core stuck on SPEAKING.
+                speechWatchdog = setTimeout(() => {
+                    if (!live()) return;
+                    log('[AUDIO] The browser did not start speaking. Reply shown as text only.', 'alert');
+                    stopSpeech();
+                }, 5000);
+            }
+            const u = new SpeechSynthesisUtterance(chunk);
+            if (ttsVoice) { u.voice = ttsVoice; u.lang = ttsVoice.lang; }
+            u.pitch = VOICE_PITCH;
+            u.rate = VOICE_RATE;
+            u.onstart = () => {
+                if (!live()) return;
+                clearTimeout(speechWatchdog);
+                if (currentState !== 'SPEAKING') setState('SPEAKING');
+            };
+            u.onerror = (e) => {
+                if (!live()) return;
+                if (e.error === 'interrupted' || e.error === 'canceled') return;
+                log(`[AUDIO] Speech failed :: ${e.error || 'unknown error'}`, 'alert');
+                stopSpeech();
+            };
+            u.onend = () => {
+                if (!live()) return;
+                pending--;
+                if (closed && pending <= 0) finish();
+            };
+            pending++;
+            synth.speak(u);
+        }
+    }
+
+    function end() {
+        if (closed) return;
+        closed = true;
+        if (started && pending <= 0) finish();
+    }
+
+    return { queue, end, get started() { return started; } };
+}
+
+function speakText(text) {
+    const q = speechQueue();
+    q.queue(text);
+    q.end();
+}
+
+// Returns true if something was speaking.
+function stopSpeech() {
+    if (!synth) return false;
+    const was = speechActive;
+    speechToken++;
+    speechActive = false;
+    clearTimeout(speechWatchdog);
+    synth.cancel();
+    if (was) setState('STANDBY');
+    return was;
+}
+
+// The text of every reply is always shown in the feed, spoken or not.
+function addReplayButton(entry, play) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'replay';
+    btn.textContent = 'Play';
+    btn.setAttribute('aria-label', 'Play reply audio');
+    btn.addEventListener('click', play);
+    entry.appendChild(btn);
+}
+
+// The request in flight, so Escape, a new directive, VOICE OUT off or the
+// mic can abort it. Aborting /chat/stream also makes the server roll the
+// unfinished turn back.
+let chatAbort = null;
+
+// Returns true if a request was in flight.
+function abortChat() {
+    if (!chatAbort) return false;
+    chatAbort.abort();
+    chatAbort = null;
+    return true;
+}
+
+// Incremental Server-Sent Events parser. Events may be split across network
+// chunks, several may share one chunk, and lines may end in \r\n, \r or \n.
+function sseParser(onEvent) {
+    let buf = '', event = '', data = [];
+    return function feed(text, final = false) {
+        buf += text;
+        let m;
+        while ((m = /\r\n|\r|\n/.exec(buf))) {
+            // A trailing \r may be the first half of \r\n: wait for more.
+            if (m[0] === '\r' && m.index === buf.length - 1 && !final) break;
+            const line = buf.slice(0, m.index);
+            buf = buf.slice(m.index + m[0].length);
+            if (line === '') {
+                if (data.length) onEvent(event || 'message', data.join('\n'));
+                event = ''; data = [];
+                continue;
+            }
+            if (line[0] === ':') continue;   // comment / keep-alive
+            const c = line.indexOf(':');
+            const field = c < 0 ? line : line.slice(0, c);
+            let value = c < 0 ? '' : line.slice(c + 1);
+            if (value[0] === ' ') value = value.slice(1);
+            if (field === 'event') event = value;
+            else if (field === 'data') data.push(value);
+        }
+    };
+}
+
+// Thrown when /chat/stream gave nothing usable, so /chat is tried instead.
+class StreamUnavailable extends Error {}
+
+async function sendMessage(spokenText, fromVoice = false) {
     const text = (spokenText !== undefined ? spokenText : userInput.value).trim();
     if (!text) return;
 
-    log(`USER: ${text}`, 'user');
+    // A new directive silences the previous reply and cancels its request.
+    abortChat();
+    stopAudio();
+    stopSpeech();
+
+    // Echo typed input quietly (the user just typed it); announce a voice
+    // transcript so the user hears what was understood.
+    log(`USER: ${text}`, 'user', { quiet: !fromVoice });
     if (spokenText === undefined) userInput.value = '';
     setState('THINKING');
 
@@ -1176,74 +1840,285 @@ async function sendMessage(spokenText) {
     el('msg-count').textContent = String(directiveCount);
     el('msg-track').style.right = (100 - Math.min(100, directiveCount * 5)) + '%';
 
+    const ctrl = new AbortController();
+    chatAbort = ctrl;
     const t0 = performance.now();
+    const request = {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: text, session_id: SESSION_ID }),
+        signal: ctrl.signal
+    };
 
     try {
-        const response = await fetch('/chat', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text: text, session_id: SESSION_ID })
-        });
-
-        const data = await response.json();
-        recordLatency(performance.now() - t0);
-        setState('SPEAKING');
-
-        if (data.audio_url) {
-            const oldPlayer = document.getElementById('forcedAudio');
-            if (oldPlayer) oldPlayer.remove();
-
-            const audio = new Audio(data.audio_url);
-            audio.id = 'forcedAudio';
-            audio.volume = 0.8;
-            audio.hidden = true;
-            document.body.appendChild(audio);
-
-            audio.play().catch(e => log(`[AUDIO] Playback blocked :: ${e.message}`, 'alert'));
-
-            audio.onended = () => {
-                setState('STANDBY');
-                audio.remove();
-            };
+        try {
+            await streamReply(request, ctrl, t0);
+        } catch (err) {
+            if (!(err instanceof StreamUnavailable) || ctrl.signal.aborted) throw err;
+            // An older server without /chat/stream: the plain JSON endpoint.
+            await chatReply(request, t0);
         }
-
-        typeWriterEffect(`ULTRON: ${data.response}`, 'ai', () => {
-            if (!data.audio_url) setTimeout(() => setState('STANDBY'), 2000);
-        }, !!data.audio_url);
-
     } catch (error) {
+        if (ctrl.signal.aborted || error.name === 'AbortError') {
+            // Cancelled. Leave a newer request's (or the mic's) state alone.
+            if (!chatAbort && !currentAudio && !speechActive
+                && (currentState === 'THINKING' || currentState === 'SPEAKING')) setState('STANDBY');
+            return;
+        }
         recordLatency(performance.now() - t0);
         setState('STANDBY');
         el('stream-state').textContent = 'FAULT';
         log(`[ERROR] Core connection lost :: ${error.message}`, 'alert');
+    } finally {
+        if (chatAbort === ctrl) chatAbort = null;
     }
+}
+
+// POST /chat/stream: render deltas as they arrive, queue browser speech per
+// sentence, finish at `done`.
+async function streamReply(request, ctrl, t0) {
+    let res;
+    // Fall back to /chat only when the server plainly has no stream endpoint.
+    // Once it has accepted /chat/stream the directive may already have run,
+    // and resending it would run remember: or a tool twice.
+    res = await fetch('/chat/stream', request);
+    const type = res.headers.get('content-type') || '';
+    if (res.status === 404 || res.status === 405) throw new StreamUnavailable(`HTTP ${res.status}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.body || !type.startsWith('text/event-stream')) throw new StreamUnavailable('not an event stream');
+
+    const live = () => chatAbort === ctrl;
+    const speakLive = browserTtsAvailable() && voiceOut;
+    const maxChars = CONFIG.tts_max_chars || 600;
+
+    let entry = null, body = null;
+    let reply = '';
+    let sawEvent = false, done = null, ttft = null;
+    let errorAt = -1;               // reply length when an `error` arrived
+    let speech = null, spokenChars = 0, speechCapped = false;
+
+    function openEntry() {
+        // Quiet while it fills, so the feed (a polite log) does not read every
+        // delta; the finished reply is announced once at `done`.
+        ({ entry, body } = makeEntry('ai', 'ULTRON: ', { quiet: true }));
+        entry.setAttribute('aria-busy', 'true');
+        if (!reducedMotion()) body.classList.add('typing');
+        appendEntry(entry);
+    }
+
+    function closeEntry(suffix) {
+        if (!entry) return;
+        if (suffix) body.textContent += suffix;
+        body.classList.remove('typing');
+        entry.setAttribute('aria-busy', 'false');
+    }
+
+    function onEvent(name, raw) {
+        if (!live()) return;
+        let data;
+        try { data = JSON.parse(raw); } catch (e) { return; }
+        sawEvent = true;
+        if (name === 'delta') {
+            const piece = String(data.text ?? '');
+            if (ttft === null) {
+                ttft = performance.now() - t0;
+                recordLatency(ttft);
+                if (currentState !== 'SPEAKING') setState('SPEAKING');
+                openEntry();
+            }
+            reply += piece;
+            // Streamed text is appended as it comes: no typewriter on top.
+            body.textContent += piece;      // textContent, never innerHTML
+            terminalLog.scrollTop = terminalLog.scrollHeight;
+        } else if (name === 'sentence') {
+            if (!speakLive || speechCapped || errorAt >= 0) return;
+            const sentence = String(data.text ?? '');
+            // The same length cap the server applies to its engines.
+            if (spokenChars + sentence.length > maxChars) { speechCapped = true; return; }
+            spokenChars += sentence.length + 1;
+            if (!speech) speech = speechQueue();
+            speech.queue(sentence);
+        } else if (name === 'error') {
+            errorAt = reply.length;
+            announce(String(data.message ?? 'Deep Core error.'), true);
+        } else if (name === 'done') {
+            done = data;
+        }
+    }
+
+    const feed = sseParser(onEvent);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    try {
+        while (!done) {
+            const chunk = await reader.read();
+            if (chunk.done) { feed(decoder.decode(), true); break; }
+            feed(decoder.decode(chunk.value, { stream: true }));
+        }
+    } catch (err) {
+        if (err instanceof StreamUnavailable) throw err;
+        closeEntry(ctrl.signal.aborted ? ' [CANCELLED]' : ' [LINK LOST]');
+        if (speech && !ctrl.signal.aborted) speech.end();
+        throw err;
+    } finally {
+        reader.cancel().catch(() => {});
+    }
+
+    if (!live()) {
+        closeEntry(' [CANCELLED]');
+        const e = new Error('aborted'); e.name = 'AbortError';
+        throw e;
+    }
+    if (!done) {
+        closeEntry(' [LINK LOST]');
+        if (speech) speech.end();
+        throw new Error('stream ended before the reply was complete');
+    }
+
+    recordLatency(ttft ?? performance.now() - t0, performance.now() - t0);
+    const final = String(done.response ?? reply);
+    if (!entry) openEntry();
+    if (final !== reply) body.textContent = `ULTRON: ${final}`;
+    closeEntry();
+
+    // One announcement, of the complete reply. A failed turn was already
+    // announced through the alert region: only what came before it is new.
+    const said = errorAt >= 0 ? final.slice(0, errorAt).trim() : final;
+    if (said) announce(`ULTRON: ${said}`);
+
+    const audioUrl = done.audio_url;
+    const speakable = !audioUrl && browserTtsAvailable() && !!final && final.length <= maxChars;
+    const replay = audioUrl ? () => playReply(audioUrl) : speakable ? () => speakText(final) : null;
+
+    if (speech && speech.started) {
+        speech.end();                   // already speaking: never re-speak
+    } else if (audioUrl && voiceOut) {
+        playReply(audioUrl);
+    } else if (speakable && voiceOut && errorAt < 0) {
+        speakText(final);               // no sentence events came (older server)
+    } else {
+        if (replay && !voiceOut) addReplayButton(entry, replay);
+        if (!currentAudio && !speechActive) setState('STANDBY');
+    }
+}
+
+// POST /chat: the whole reply as one JSON object (servers without streaming).
+async function chatReply(request, t0) {
+    const response = await fetch('/chat', request);
+    const data = await response.json();
+    recordLatency(performance.now() - t0);
+
+    const reply = String(data.response ?? '');
+    // Server audio when there is any; otherwise the browser's own voice,
+    // under the same length cap the server applies to its engines.
+    const speakable = !data.audio_url && browserTtsAvailable() && !!reply
+        && reply.length <= (CONFIG.tts_max_chars || 600);
+    const replay = data.audio_url ? () => playReply(data.audio_url)
+                 : speakable ? () => speakText(reply) : null;
+
+    const speak = !!replay && voiceOut;
+    if (speak) replay();
+    else setState('SPEAKING');
+
+    typeWriterEffect(`ULTRON: ${reply}`, 'ai', (entry) => {
+        if (replay && !voiceOut) {
+            // Already announced; do not announce the button as new content.
+            entry.setAttribute('aria-live', 'off');
+            addReplayButton(entry, replay);
+        }
+        if (!speak) setTimeout(() => { if (!currentAudio && !speechActive) setState('STANDBY'); }, 2000);
+    }, speak);
 }
 
 /* ============================================================
    9. INPUT BINDINGS
    ============================================================ */
 
-// keydown, not keypress: keypress is deprecated and does not fire reliably
-// for Enter in every browser.
-userInput.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault();
-        sendMessage();
-    }
+// A real form: Enter in the field and the Execute button both submit.
+el('cmdForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    sendMessage();
 });
 
-// Ctrl+Space toggles voice input from anywhere on the page.
+micButton.addEventListener('click', () => toggleMic());
+
+// Voice shortcuts, from anywhere on the page:
+//   Alt+M       - safe default; matched on e.code so it also works on macOS,
+//                 where Option+M types a character.
+//   Ctrl+Space  - kept from earlier versions.
+//   Escape      - cancels the reply in flight and stops any being spoken.
 document.addEventListener('keydown', function (e) {
-    if (e.ctrlKey && e.code === 'Space') {
+    if (e.repeat) return;
+    const altM = e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyM';
+    const ctrlSpace = e.ctrlKey && e.code === 'Space';
+    if (altM || ctrlSpace) {
         e.preventDefault();
-        toggleMic();
+        if (!micButton.disabled) toggleMic();
+    } else if (e.key === 'Escape' && (chatAbort || currentAudio || speechActive)) {
+        const cancelled = abortChat();
+        stopAudio();
+        stopSpeech();
+        if (cancelled && currentState !== 'STANDBY') setState('STANDBY');
+        announce(cancelled ? 'Reply cancelled.' : 'Audio stopped.');
     }
 });
 
-if (!micSupported()) {
-    micButton.disabled = true;
-    micButton.title = 'Microphone capture unsupported in this browser';
+// Set up the controls for the modes the server reports. Runs once /config
+// has answered (or failed, leaving the local defaults).
+function applyConfig() {
+    if (CONFIG.model) el('model-chip').textContent = CONFIG.model;
+    el('tts-chip').textContent = CONFIG.tts || '—';
+
+    if (browserStt()) {
+        el('stt-chip').textContent = SpeechRecognitionImpl ? 'browser' : 'browser (n/a)';
+        micButton.disabled = false;
+        if (!SpeechRecognitionImpl) {
+            // Stays focusable so it can say why; clicking it explains again.
+            micButton.setAttribute('aria-disabled', 'true');
+            micButton.title = NO_BROWSER_STT;
+            el('mic-hint').textContent = 'Voice input not available in this browser';
+            // Shown, not announced, at load; pressing the button announces it.
+            log(`[MIC] ${NO_BROWSER_STT}`, 'system');
+        }
+    } else if (!micSupported()) {
+        micButton.disabled = true;
+        micButton.title = 'Microphone capture unsupported in this browser';
+    }
+
+    // Nothing will ever speak: the VOICE OUT toggle would be a dead control.
+    const silent = CONFIG.tts === 'none' || (CONFIG.tts === 'browser' && !synth);
+    voiceToggle.hidden = silent;
+    if (CONFIG.tts === 'browser' && !synth) el('tts-chip').textContent = 'browser (n/a)';
 }
+
+/* Settings toggles */
+const voiceToggle  = el('voiceToggle');
+const motionToggle = el('motionToggle');
+
+function renderToggles() {
+    voiceToggle.setAttribute('aria-pressed', String(voiceOut));
+    motionToggle.setAttribute('aria-pressed', String(!reducedMotion()));
+    const root = document.documentElement;
+    root.classList.toggle('reduce-motion', motionPref === 'reduce');
+    root.classList.toggle('full-motion', motionPref === 'full');
+}
+
+voiceToggle.addEventListener('click', () => {
+    voiceOut = !voiceOut;
+    PREFS.set('ultron_voice_out', voiceOut ? 'on' : 'off');
+    if (!voiceOut) { abortChat(); stopAudio(); stopSpeech(); }
+    renderToggles();
+});
+
+motionToggle.addEventListener('click', () => {
+    motionPref = reducedMotion() ? 'full' : 'reduce';
+    PREFS.set('ultron_motion', motionPref);
+    renderToggles();
+    startAnimation();
+});
+
+motionQuery.addEventListener('change', () => { renderToggles(); startAnimation(); });
+renderToggles();
 
 /* ============================================================
    10. BOOT SEQUENCE

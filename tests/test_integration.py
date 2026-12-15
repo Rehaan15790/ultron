@@ -7,11 +7,10 @@ These tests cover the seams between components.
 """
 import pytest
 
-from src.core.memory import MemoryManager
 import src.main as ultron
 from src.core.history import HistoryManager
+from src.core.memory import MemoryManager
 from src.core.sessions import SessionStore
-
 
 FAILURE_STRINGS = ("Tool execution failed", "Action denied", "Input rejected")
 
@@ -97,11 +96,12 @@ def test_memory_context_empty_when_nothing_stored(isolated_memory):
 
 
 def test_history_does_not_grow_on_failed_deep_core_call(monkeypatch, isolated_memory):
-    """A failed Ollama call must not leave an orphan user turn behind."""
-    def boom(*args, **kwargs):
-        raise ConnectionError("ollama is down")
+    """A failed Deep Core call must not leave an orphan user turn behind."""
+    class Down:
+        def chat(self, *args, **kwargs):
+            raise ConnectionError("ollama is down")
 
-    monkeypatch.setattr(ultron.ollama, "chat", boom)
+    monkeypatch.setattr(ultron, "get_provider", Down)
     ultron.process_input("tell me a story")
     assert ultron.sessions.get("default").conversation == []
 
@@ -110,9 +110,10 @@ def test_history_does_not_grow_on_failed_deep_core_call(monkeypatch, isolated_me
 
 def test_static_route_rejects_encoded_traversal():
     from fastapi.testclient import TestClient
+
     from src.server import app
 
-    with TestClient(app) as c:
+    with TestClient(app, base_url="http://localhost") as c:
         for attack in [
             "/static/..%2fsrc%2fconfig.py",
             "/static/..%2fsrc%2fserver.py",
@@ -126,9 +127,10 @@ def test_static_route_rejects_encoded_traversal():
 
 def test_stats_endpoint_returns_real_numbers():
     from fastapi.testclient import TestClient
+
     from src.server import app
 
-    with TestClient(app) as c:
+    with TestClient(app, base_url="http://localhost") as c:
         body = c.get("/stats").json()
         assert 0 <= body["cpu"] <= 100
         assert 0 < body["ram"] <= 100

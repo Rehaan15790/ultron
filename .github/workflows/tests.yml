@@ -29,8 +29,8 @@ jobs:
       - name: Install dependencies
         shell: bash
         run: |
-          grep -v '^nvidia-' requirements.txt > requirements-ci.txt
-          pip install -r requirements-ci.txt
+          grep -v '^nvidia-' requirements-local.txt > requirements-ci.txt
+          pip install -r requirements-ci.txt -r requirements-dev.txt
 
       # test_end_to_end_transcription loads the real speech model. Cache it so
       # the download is paid once, not on every run.
@@ -40,4 +40,37 @@ jobs:
           path: ~/.cache/huggingface
           key: whisper-${{ runner.os }}-small.en
 
-      - run: pytest -q
+      - run: pytest -q -rs
+
+  # Cloud mode must work from requirements.txt alone: no Ollama, no
+  # faster-whisper, no PyAV. Tests that need those skip themselves.
+  cloud-only:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Local packages are absent
+        run: "! python -c 'import faster_whisper' && ! python -c 'import av' && ! python -c 'import ollama'"
+
+      - run: pytest -q -rs
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      # Pinned so a new ruff release cannot fail CI with rules nobody chose.
+      - run: pip install ruff==0.16.9
+
+      - run: ruff check --output-format=github .

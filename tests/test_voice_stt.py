@@ -7,14 +7,19 @@ from fastapi.testclient import TestClient
 from src.config import settings
 from src.voice import stt
 
-
 SAMPLE_AUDIO = Path(__file__).parent / "fixtures" / "speech_sample.mp3"
+
+
+@pytest.fixture(autouse=True)
+def local_stt(monkeypatch):
+    # These tests are about the local engine whatever .env selects.
+    monkeypatch.setattr(settings, "STT_PROVIDER", "local")
 
 
 @pytest.fixture(scope="module")
 def client():
     from src.server import app
-    with TestClient(app) as c:
+    with TestClient(app, base_url="http://localhost") as c:
         yield c
 
 
@@ -67,7 +72,7 @@ def test_transcribe_requires_an_audio_field(client):
 
 
 def test_transcribe_reports_failure_without_crashing(client, monkeypatch):
-    def boom(_raw):
+    def boom(*_args):
         raise RuntimeError("model exploded")
 
     monkeypatch.setattr(stt.transcriber, "transcribe", boom)
@@ -79,6 +84,7 @@ def test_transcribe_reports_failure_without_crashing(client, monkeypatch):
 # --- Real transcription (slow: loads the model) ---
 
 def test_end_to_end_transcription(client):
+    pytest.importorskip("faster_whisper")
     assert SAMPLE_AUDIO.exists(), f"missing tracked fixture: {SAMPLE_AUDIO}"
     with open(SAMPLE_AUDIO, "rb") as f:
         r = client.post("/transcribe", files={"audio": ("sample.mp3", f.read(), "audio/mpeg")})

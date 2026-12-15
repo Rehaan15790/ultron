@@ -2,11 +2,11 @@
 import io
 from pathlib import Path
 
-import av
 import pytest
 
-from src.voice.audio_fx import deepen
+av = pytest.importorskip("av")
 
+from src.voice.audio_fx import deepen  # noqa: E402
 
 SAMPLE = Path(__file__).parent / "fixtures" / "speech_sample.mp3"
 
@@ -61,6 +61,7 @@ def test_corrupt_audio_returns_input_rather_than_raising():
 
 def test_pitch_bounds_are_enforced_by_config():
     from pydantic import ValidationError
+
     from src.config import Settings
 
     Settings(VOICE_PITCH=0.85)          # in range

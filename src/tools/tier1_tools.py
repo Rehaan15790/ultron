@@ -8,18 +8,19 @@ import fnmatch
 import os
 
 from src.config import settings
-from src.tools.registry import registry, Tool
 from src.tools.fs_sandbox import (
     DENIED_DIRS,
     SandboxError,
     is_binary,
     is_denied_name,
     iter_files,
+    prune_dirs,
     read_text_if_textual,
     relative_display,
     resolve_path,
     sandbox_root,
 )
+from src.tools.registry import Tool, registry
 
 MAX_TREE_DEPTH = 3
 
@@ -40,15 +41,16 @@ def list_files_handler(arg: str) -> str:
         return str(e)
 
     if target.is_file():
-        return f"{relative_display(target)} is a file, not a directory. Size {_human_size(target.stat().st_size)}."
+        size = _human_size(target.stat().st_size)
+        return f"{relative_display(target)} is a file, not a directory. Size {size}."
 
     try:
         entries = sorted(
             target.iterdir(),
             key=lambda p: (p.is_file(), p.name.lower()),
         )
-    except OSError as e:
-        return f"Could not read that directory: {e}"
+    except OSError:
+        return "Could not read that directory."
 
     # `target` is already inside the sandbox, so its direct children are too.
     # A name-only check is enough here; re-resolving every entry cost a
@@ -60,10 +62,13 @@ def list_files_handler(arg: str) -> str:
         if shown >= settings.FS_MAX_RESULTS:
             lines.append(f"... and more, truncated at {settings.FS_MAX_RESULTS}")
             break
-        if entry.is_dir():
-            lines.append(f"  {entry.name}/")
-        else:
-            lines.append(f"  {entry.name}  ({_human_size(entry.stat().st_size)})")
+        try:
+            if entry.is_dir():
+                lines.append(f"  {entry.name}/")
+            else:
+                lines.append(f"  {entry.name}  ({_human_size(entry.stat().st_size)})")
+        except OSError:
+            lines.append(f"  {entry.name}  (unreadable)")   # e.g. a dangling link
         shown += 1
 
     if not lines:
@@ -80,6 +85,9 @@ def read_file_handler(arg: str) -> str:
 
     if target.is_dir():
         return f"{relative_display(target)} is a directory. Use 'list: {relative_display(target)}'."
+    # Regular files only: opening a FIFO or device blocks forever.
+    if not target.is_file():
+        return f"{relative_display(target)} is not a regular file."
 
     size = target.stat().st_size
     if size > settings.FS_MAX_READ_BYTES:
@@ -90,8 +98,8 @@ def read_file_handler(arg: str) -> str:
 
     try:
         text = target.read_text(encoding="utf-8", errors="replace")
-    except OSError as e:
-        return f"Could not read that file: {e}"
+    except OSError:
+        return "Could not read that file."
 
     lines = text.splitlines()
     truncated = len(lines) > settings.FS_MAX_LINES
@@ -167,9 +175,9 @@ def tree_handler(arg: str) -> str:
     if start.is_file():
         return f"{relative_display(start)} is a file, not a directory."
 
-    lines, count = [], 0
-    for dirpath, dirnames, _filenames in os.walk(start):
-        dirnames[:] = sorted(d for d in dirnames if d.lower() not in DENIED_DIRS)
+    lines = []
+    for count, (dirpath, dirnames, _filenames) in enumerate(os.walk(start), 1):
+        prune_dirs(dirpath, dirnames)
 
         relative = os.path.relpath(dirpath, start)
         depth = 0 if relative == "." else len(relative.split(os.sep))
@@ -180,7 +188,6 @@ def tree_handler(arg: str) -> str:
         name = relative_display(start) if depth == 0 else os.path.basename(dirpath)
         lines.append("  " * depth + f"{name}/")
 
-        count += 1
         if count >= settings.FS_MAX_RESULTS:
             lines.append("... truncated")
             break

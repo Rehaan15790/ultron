@@ -1,6 +1,24 @@
-import unicodedata
 import re
+import unicodedata
+
 from src.config import settings
+
+# Two-byte escapes, and CSI sequences (ESC [ params intermediates final).
+ANSI_ESCAPE = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
+# Text from an ESC to the end that a later chunk could still complete.
+_ANSI_PREFIX = re.compile(r'\x1B(?:\[[0-?]*[ -/]*)?\Z')
+# Removing one sequence can splice a stray ESC onto the text after it
+# ("\x1b\x1b[0m[31m" -> "\x1b[31m"), and 8-bit C1 controls (\x9b is CSI) are
+# not matched at all. So every control character except newline and tab is
+# dropped afterwards; no sequence can be built without one.
+_CONTROLS = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]')
+# A real CSI sequence is a few bytes. Anything held back longer is not one.
+_MAX_PENDING = 64
+
+
+def _strip_terminal_codes(text: str) -> str:
+    return _CONTROLS.sub('', ANSI_ESCAPE.sub('', text))
+
 
 class SanitizationError(Exception):
     pass
@@ -61,5 +79,42 @@ class InputSanitizer:
         """Strips ANSI escape codes from AI output to prevent terminal hacks."""
         if not isinstance(model_output, str):
             return ""
-        ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
-        return ansi_escape.sub('', model_output)
+        return _strip_terminal_codes(model_output)
+
+
+class StreamingOutputSanitizer:
+    """
+    sanitize_output() for a reply that arrives in pieces, with the surrounding
+    whitespace trimmed. An escape sequence split across chunks is held back
+    until it is complete, so the joined output equals
+    sanitize_output(full_text).strip() however the text was chunked - except
+    that an escape left unterminated at the very end is never passed on.
+    Whatever is still held back when the reply ends is simply not emitted.
+    """
+
+    def __init__(self):
+        self._pending = ""   # raw tail that may be the start of an escape sequence
+        self._space = ""     # trailing whitespace, emitted only if more text follows
+        self._started = False
+
+    def feed(self, chunk: str) -> str:
+        text = self._pending + chunk
+        esc = text.rfind("\x1b")
+        if esc != -1 and len(text) - esc <= _MAX_PENDING and _ANSI_PREFIX.match(text, esc):
+            text, self._pending = text[:esc], text[esc:]
+        else:
+            self._pending = ""
+        return self._trim(_strip_terminal_codes(text))
+
+    def _trim(self, text: str) -> str:
+        if not self._started:
+            text = text.lstrip()
+            if not text:
+                return ""
+            self._started = True
+        body = text.rstrip()
+        if not body:
+            self._space += text
+            return ""
+        out, self._space = self._space + body, text[len(body):]
+        return out
