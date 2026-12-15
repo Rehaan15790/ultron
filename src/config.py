@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from typing import Literal
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field
 
@@ -67,6 +68,32 @@ class Settings(BaseSettings):
     STT_LANGUAGE: str = Field("en", description="Empty string = autodetect")
     STT_MAX_UPLOAD_BYTES: int = Field(25 * 1024 * 1024, description="Reject oversized audio uploads")
 
+    # --- Providers: local (default) or cloud ---
+    # Deep Core: "ollama" (local) | "anthropic" | "openai" (any OpenAI-compatible
+    # endpoint: OpenAI, Groq, OpenRouter, LM Studio... pick one with LLM_BASE_URL).
+    LLM_PROVIDER: Literal["ollama", "anthropic", "openai"] = "ollama"
+    LLM_MODEL: str = Field("", description="Empty = the provider's default")
+    LLM_BASE_URL: str = Field("", description="Empty = the provider's official endpoint")
+    LLM_TIMEOUT: float = 30.0
+    # Empty = OLLAMA_NUM_PREDICT, which predates the other providers.
+    LLM_MAX_TOKENS: int | None = None
+    ANTHROPIC_API_KEY: str = ""
+    # Shared by every OpenAI-compatible service: LLM, STT and TTS.
+    OPENAI_API_KEY: str = ""
+
+    # "local" (faster-whisper) | "openai" (/audio/transcriptions) | "browser"
+    # (the HUD uses the Web Speech API and never calls /transcribe).
+    STT_PROVIDER: Literal["local", "openai", "browser"] = "local"
+    STT_MODEL: str = "gpt-4o-mini-transcribe"
+    STT_BASE_URL: str = ""
+
+    # "elevenlabs" | "openai" (/audio/speech) | "browser" (speechSynthesis in
+    # the HUD) | "none". Empty = elevenlabs when its keys are set, else browser.
+    TTS_PROVIDER: Literal["", "elevenlabs", "openai", "browser", "none"] = ""
+    TTS_MODEL: str = "gpt-4o-mini-tts"
+    TTS_VOICE: str = "onyx"
+    TTS_BASE_URL: str = ""
+
     # Paths
     AUDIT_LOG_PATH: Path = Field(Path("logs/audit.jsonl"))
     AUDIT_MAX_BYTES: int = Field(2_000_000, description="Rotate the audit log past this size")
@@ -107,6 +134,16 @@ class Settings(BaseSettings):
     def voice_enabled(self) -> bool:
         """True only when both credentials are actually configured."""
         return bool(self.ELEVENLABS_API_KEY and self.ULTRON_VOICE_ID)
+
+    @property
+    def tts_provider(self) -> str:
+        if self.TTS_PROVIDER:
+            return self.TTS_PROVIDER
+        return "elevenlabs" if self.voice_enabled else "browser"
+
+    @property
+    def llm_max_tokens(self) -> int:
+        return self.LLM_MAX_TOKENS or self.OLLAMA_NUM_PREDICT
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)

@@ -97,11 +97,12 @@ def test_memory_context_empty_when_nothing_stored(isolated_memory):
 
 
 def test_history_does_not_grow_on_failed_deep_core_call(monkeypatch, isolated_memory):
-    """A failed Ollama call must not leave an orphan user turn behind."""
-    def boom(*args, **kwargs):
-        raise ConnectionError("ollama is down")
+    """A failed Deep Core call must not leave an orphan user turn behind."""
+    class Down:
+        def chat(self, *args, **kwargs):
+            raise ConnectionError("ollama is down")
 
-    monkeypatch.setattr(ultron.ollama, "chat", boom)
+    monkeypatch.setattr(ultron, "get_provider", Down)
     ultron.process_input("tell me a story")
     assert ultron.sessions.get("default").conversation == []
 

@@ -2,8 +2,9 @@
 import io
 from pathlib import Path
 
-import av
 import pytest
+
+av = pytest.importorskip("av")
 
 from src.voice.audio_fx import deepen
 

@@ -1,0 +1,16 @@
+# Local mode: reasoning, transcription and pitch shifting on this machine.
+-r requirements.txt
+
+ollama>=0.1.0
+
+# Local speech-to-text
+faster-whisper>=1.1
+
+# Pitch shifting (src/voice/audio_fx.py). faster-whisper pulls it in too,
+# but audio_fx imports it directly so it is declared directly.
+av>=11
+
+# CUDA runtime for GPU transcription. Remove these two if you have no NVIDIA
+# GPU - src/voice/stt.py falls back to CPU automatically.
+nvidia-cublas-cu12
+nvidia-cudnn-cu12

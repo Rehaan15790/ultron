@@ -3,13 +3,14 @@
 </p>
 
 <p align="center">
-  A local voice-driven AI assistant with a command-center interface.<br>
-  Speech in, speech out, everything on one machine: reasoning on a local 14B model, transcription on local Whisper,<br>
-  and a tiered permission system gating what the assistant is allowed to touch.
+  A voice-driven AI assistant with a command-center interface.<br>
+  Speech in, speech out. By default reasoning runs on a local 14B model and transcription on local Whisper;<br>
+  a cloud mode runs it with nothing downloaded. Either way a tiered permission system gates what the assistant can touch.
 </p>
 
 <p align="center">
   <a href="#setup">Setup</a> ·
+  <a href="#cloud-mode-no-downloads">Cloud mode</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#engineering-decisions">Engineering decisions</a> ·
   <a href="#security">Security</a> ·
@@ -32,6 +33,7 @@
 
 - **Voice both ways.** The browser captures audio, local `faster-whisper` transcribes it, and ElevenLabs speaks the reply back in a custom voice.
 - **Local reasoning.** `qwen2.5:14b` via Ollama, pinned in VRAM, about 0.8 s per reply.
+- **Or cloud mode.** Claude or any OpenAI-compatible API for reasoning, browser or cloud speech, nothing to download. One `.env` switch per stage.
 - **Tiered tools.** Tier 0 (clock, telemetry) and Tier 1 (read-only, sandboxed filesystem). Tier 2, anything that writes or executes, does not exist and is unreachable by policy.
 - **Live telemetry.** CPU, memory, latency, uptime and model state pushed over a websocket.
 
@@ -39,7 +41,7 @@
 
 ```mermaid
 flowchart TD
-    MIC[Microphone] -->|audio blob| STT["/transcribe<br/>local faster-whisper"]
+    MIC[Microphone] -->|audio blob| STT["/transcribe<br/>local faster-whisper<br/><i>or cloud / browser</i>"]
     TXT[Text input] --> SAN
     STT -->|transcript| SAN
 
@@ -57,12 +59,12 @@ flowchart TD
     GATE -->|denied| DENY[Refused]
     GATE -->|allowed| TOOLS["<b>Tool registry</b><br/>Tier 0: telemetry<br/>Tier 1: sandboxed reads"]
 
-    CORE["<b>Deep Core</b><br/>Ollama · qwen2.5:14b"]
+    CORE["<b>Deep Core</b><br/>Ollama · qwen2.5:14b<br/><i>or Claude / OpenAI-compatible</i>"]
     STORE -.->|"fenced as inert data<br/>in the system message"| CORE
 
     TOOLS --> OUT
     CORE --> OUT
-    OUT["Response"] --> TTS["ElevenLabs + local pitch shift<br/><i>skipped above 600 chars</i>"]
+    OUT["Response"] --> TTS["ElevenLabs / OpenAI / browser voice<br/>+ local pitch shift<br/><i>skipped above 600 chars</i>"]
     OUT --> HUD[HUD feed]
     TTS --> HUD
 
@@ -85,12 +87,14 @@ The important property: **the LLM is downstream of every security decision.** It
 | `src/core/router.py` | Exact-match and `verb:` command routing |
 | `src/core/sessions.py` | Per-tab conversation state (LRU + TTL) |
 | `src/core/memory.py` | SQLite fact store, capped |
+| `src/llm/` | Deep Core providers: Ollama, Anthropic, OpenAI-compatible |
 | `src/tools/registry.py` | Tool registry and tier-based permission gate |
 | `src/tools/fs_sandbox.py` | Path confinement for Tier 1 |
 | `src/tools/tier1_tools.py` | Read-only filesystem tools |
-| `src/voice/stt.py` | Local speech-to-text |
+| `src/voice/stt.py` | Speech-to-text: local Whisper or a cloud API |
+| `src/voice/tts.py` | Text-to-speech: ElevenLabs or a cloud API |
 | `src/voice/audio_fx.py` | Pitch shifting via libavfilter |
-| `src/server.py` | FastAPI HUD, STT and TTS endpoints |
+| `src/server.py` | FastAPI HUD, STT, TTS and `/config` endpoints |
 
 </details>
 
@@ -106,16 +110,18 @@ Tier 1 commands bypass the model entirely, which is visible in the readout: the 
 
 ## Setup
 
-### `pip install -r requirements.txt`
+This is local mode, the default. For no downloads at all, skip to [Cloud mode](#cloud-mode-no-downloads).
+
+### `pip install -r requirements-local.txt`
 
 ```bash
 python -m venv .venv
 .venv\Scripts\activate
-pip install -r requirements.txt
+pip install -r requirements-local.txt
 copy .env.example .env
 ```
 
-Put your ElevenLabs credentials in `.env`. Voice output is skipped automatically if they are absent; everything else still works.
+Put your ElevenLabs credentials in `.env`. Without them the browser's built-in voice speaks instead; everything else still works.
 
 ### `ollama pull qwen2.5:14b`
 
@@ -136,6 +142,56 @@ Or the CLI only:
 ```bash
 python -m src.main
 ```
+
+## Cloud mode (no downloads)
+
+No Ollama, no 9GB model, no Whisper weights, no GPU. Three settings choose where each stage runs:
+
+| Setting | Local (default) | Cloud | Browser |
+| --- | --- | --- | --- |
+| `LLM_PROVIDER` | `ollama` | `anthropic`, or `openai` for any OpenAI-compatible API | |
+| `STT_PROVIDER` | `local` | `openai` (OpenAI, Groq...) | `browser` |
+| `TTS_PROVIDER` | | `elevenlabs`, `openai` | `browser`, or `none` |
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+copy .env.example .env
+```
+
+Then in `.env`, uncomment the ready-made block. With Claude:
+
+```
+LLM_PROVIDER=anthropic
+ANTHROPIC_API_KEY=your-key-from-console.anthropic.com
+STT_PROVIDER=browser
+TTS_PROVIDER=browser
+```
+
+With no `ANTHROPIC_API_KEY` set, the SDK also accepts a browser sign-in made with `ant auth login`. For a free tier, the Groq block in `.env.example` uses the `openai` provider for both reasoning and transcription. Start the server as usual with `uvicorn src.server:app`. The default model is `claude-haiku-5-5`, picked for latency because every reply is spoken; `LLM_MODEL` overrides it.
+
+`requirements.txt` is the core install. `requirements-local.txt` adds Ollama, `faster-whisper`, PyAV and the CUDA wheels, and `requirements-dev.txt` adds the test tools. The pitch shift needs PyAV, so in a core-only install `VOICE_PITCH` is ignored.
+
+<details>
+<summary><strong>Where your data goes in each mode</strong></summary>
+
+<br>
+
+| Stage | Leaves this machine? | Who receives what |
+| --- | --- | --- |
+| `LLM_PROVIDER=ollama` | No | |
+| `LLM_PROVIDER=anthropic` / `openai` | Yes | The provider receives the whole conversation (up to 20 turns), the system prompt, and every fact stored with `remember:` |
+| `STT_PROVIDER=local` | No | Audio is never written to disk |
+| `STT_PROVIDER=openai` | Yes | The provider receives each recording |
+| `STT_PROVIDER=browser` | Depends on the browser | Chrome and Edge send the audio to their own speech service |
+| `TTS_PROVIDER=elevenlabs` / `openai` | Yes | The provider receives the text of each spoken reply |
+| `TTS_PROVIDER=browser` | Usually no | The browser's voices; some are cloud voices |
+| Commands (`read:`, `time`...) | Only the output | Tool output goes to the TTS provider if it is spoken; tools never call the LLM |
+
+Only local mode with `TTS_PROVIDER=browser` or `none` keeps everything on one machine. The default with ElevenLabs keys sends reply text to ElevenLabs. API keys stay in `.env`, are never logged, and are not returned by `/config`.
+
+</details>
 
 ## Commands
 
@@ -161,11 +217,11 @@ Everything else reaches Deep Core.
 The choices worth defending, and why.
 
 <details>
-<summary><strong>Speech runs locally, not in the cloud</strong></summary>
+<summary><strong>Speech runs locally by default, not in the cloud</strong></summary>
 
 <br>
 
-The browser's Web Speech API is two lines and ships every word you say to Google. `faster-whisper` on the local machine is the whole point of a "local assistant," so the extra work was the only honest option. Audio never leaves the machine and is never written to disk.
+The browser's Web Speech API is two lines and, in Chrome, ships every word you say to Google. `faster-whisper` on the local machine is the whole point of a "local assistant," so the extra work was the only honest option. In local mode audio never leaves the machine and is never written to disk. Cloud mode offers the Web Speech API as an opt-in for machines that cannot run Whisper, with the trade-off stated above.
 
 </details>
 
@@ -219,7 +275,7 @@ Asked to create a file, the assistant used to confidently report having created 
 
 <br>
 
-ElevenLabs bills per character. Speaking a source file aloud is both expensive and useless: one 2.2KB file read cost 2,262 credits of a 10,000 credit quota. Replies over 600 characters are delivered as text only.
+ElevenLabs and OpenAI bill per character. Speaking a source file aloud is both expensive and useless: one 2.2KB file read cost 2,262 credits of a 10,000 credit quota. Replies over 600 characters are delivered as text only.
 
 </details>
 
@@ -330,10 +386,11 @@ Get-Process llama-server | Stop-Process -Force
 ## Tests
 
 ```bash
+pip install -r requirements-dev.txt
 pytest -q
 ```
 
-111 tests, weighted toward integration rather than units, because the seams are where the bugs were. The unit tests once passed a full suite while every reflex tool was broken in production, because nothing exercised `process_input` end to end.
+169 tests, weighted toward integration rather than units, because the seams are where the bugs were. The unit tests once passed a full suite while every reflex tool was broken in production, because nothing exercised `process_input` end to end.
 
 | Suite | Covers |
 | --- | --- |
@@ -344,6 +401,9 @@ pytest -q
 | `test_hardening.py` | XSS guards, session isolation, bounded growth |
 | `test_voice_stt.py` | Transcription, device selection |
 | `test_audio_fx.py` | Pitch shift preserves duration |
+| `test_cloud_mode.py` | Provider selection, SDK call shapes, voice routing, `/config` |
+
+Every cloud SDK is faked, so the suite needs no keys or network. CI runs it twice: once with the local packages, once from `requirements.txt` alone, where the tests that need Whisper or PyAV skip themselves.
 
 ## Not built
 

@@ -3,23 +3,23 @@
 ElevenLabs exposes no pitch control - stability/similarity/style change
 delivery, not vocal register - so depth has to be added after synthesis.
 This uses libavfilter through PyAV, which is already a faster-whisper
-dependency, so it needs no ffmpeg binary on PATH.
+dependency, so it needs no ffmpeg binary on PATH. PyAV is only installed with
+requirements-local.txt; without it the audio passes through unshifted.
 """
 import io
 from fractions import Fraction
 
-import av
-from av.filter import Graph
-
 from src.security.audit import audit
 
 
-def _build_graph(sample_rate: int, layout: str, fmt: str, factor: float) -> tuple[Graph, object]:
+def _build_graph(sample_rate: int, layout: str, fmt: str, factor: float):
     """
     asetrate lowers pitch by resampling (which also slows playback), then
     atempo speeds it back up by the inverse, leaving pitch down and duration
     unchanged. This is the standard libavfilter pitch-shift chain.
     """
+    from av.filter import Graph
+
     graph = Graph()
     src = graph.add_abuffer(
         sample_rate=sample_rate,
@@ -55,6 +55,12 @@ def deepen(mp3_bytes: bytes, factor: float) -> bytes:
     effect must never cost the user their audio.
     """
     if not mp3_bytes or factor >= 0.999:
+        return mp3_bytes
+
+    try:
+        import av
+    except ImportError:
+        audit.log_event("audio_fx.skipped", {"reason": "PyAV not installed", "factor": factor})
         return mp3_bytes
 
     try:
