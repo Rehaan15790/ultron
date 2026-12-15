@@ -100,6 +100,11 @@ def resolve_path(user_path: str, must_exist: bool = True) -> Path:
         raise SandboxError("UNC paths are not permitted.")
     if os.path.isabs(candidate) or (len(candidate) > 1 and candidate[1] == ":"):
         raise SandboxError("Absolute paths are not permitted. Use a path relative to the project.")
+    # On NTFS "name:stream" opens an alternate data stream, so ".env::$DATA"
+    # reads .env while its name slips past the denylist. Colons are never
+    # needed in a project-relative path.
+    if ":" in candidate:
+        raise SandboxError("Paths containing ':' are not permitted.")
 
     root = sandbox_root()
 

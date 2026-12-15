@@ -287,3 +287,12 @@ def test_ollama_replies_time_out_but_warmup_does_not(monkeypatch):
 
     OllamaProvider("m")
     assert {"timeout": settings.OLLAMA_TIMEOUT} in made and {} in made
+
+
+@pytest.mark.parametrize("path", [".env::$DATA", ".env:stream", "src/.env::$DATA", "notes.txt:hidden"])
+def test_ntfs_alternate_data_streams_are_refused(tmp_path, monkeypatch, path):
+    from src.tools.fs_sandbox import SandboxError, resolve_path
+
+    monkeypatch.setattr(settings, "TOOL_ROOT", tmp_path)
+    with pytest.raises(SandboxError):
+        resolve_path(path, must_exist=False)
