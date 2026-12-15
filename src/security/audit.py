@@ -39,7 +39,16 @@ class AuditLogger:
             "event": event_type,
             "details": details
         }
-        self.logger.info(json.dumps(record))
+        self.logger.info(_redact(json.dumps(record, default=str)))
+
+
+def _redact(line: str) -> str:
+    # Error details are str(exception) from SDKs, which can echo a request URL
+    # or header. Scrub every configured secret, whatever the event.
+    for secret in (settings.ANTHROPIC_API_KEY, settings.OPENAI_API_KEY, settings.ELEVENLABS_API_KEY):
+        if secret and len(secret) >= 8:
+            line = line.replace(secret, "[REDACTED]")
+    return line
 
 # Singleton instance
 audit = AuditLogger()

@@ -211,3 +211,79 @@ def test_provider_names_are_case_insensitive(monkeypatch):
     monkeypatch.setenv("STT_PROVIDER", "BROWSER")
     fresh = Settings()
     assert (fresh.LLM_PROVIDER, fresh.STT_PROVIDER) == ("anthropic", "browser")
+
+
+# --- Review round: server limits, audio pruning, redaction, timeouts ---
+
+def test_oversized_chat_text_is_rejected_before_processing(client):
+    r = client.post("/chat", json={"text": "x" * (settings.MAX_RAW_LENGTH + 1)})
+    assert r.status_code == 422
+
+
+def test_oversized_upload_is_refused(client, monkeypatch):
+    import src.server as server
+
+    class Engine:
+        label, device = "fake", "cpu"
+
+        def transcribe(self, raw, filename):
+            raise AssertionError("must not transcribe an oversized upload")
+
+    monkeypatch.setattr(server.stt, "engine", lambda: Engine())
+    monkeypatch.setattr(settings, "STT_MAX_UPLOAD_BYTES", 1024)
+    r = client.post("/transcribe", files={"audio": ("a.webm", b"x" * 4096)})
+    assert r.status_code == 413
+
+
+def test_concurrent_audio_pruning_never_raises():
+    from concurrent.futures import ThreadPoolExecutor
+
+    import src.server as server
+
+    def cycle(i):
+        for j in range(40):
+            (server.AUDIO_DIR / f"response_{i}_{j}.mp3").write_bytes(b"x")
+            server._prune_old_audio()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(cycle, range(8)))
+    assert len(list(server.AUDIO_DIR.glob("response_*.mp3"))) <= server.AUDIO_RETENTION + 8
+
+
+def test_secrets_are_redacted_from_any_audit_event(monkeypatch, tmp_path):
+    import logging
+
+    from src.security.audit import audit
+
+    secret = "sk-ant-THISISASECRETKEY123"
+    monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", secret)
+    lines = []
+
+    class Capture(logging.Handler):
+        def emit(self, record):
+            lines.append(record.getMessage())
+
+    handler = Capture()
+    audit.logger.addHandler(handler)
+    try:
+        audit.log_event("llm.error", {"details": f"401 for https://api.example/?key={secret}"})
+    finally:
+        audit.logger.removeHandler(handler)
+    assert lines and secret not in lines[0] and "[REDACTED]" in lines[0]
+
+
+def test_ollama_replies_time_out_but_warmup_does_not(monkeypatch):
+    import sys
+    import types
+
+    made = []
+
+    class Client:
+        def __init__(self, host=None, **kwargs):
+            made.append(kwargs)
+
+    monkeypatch.setitem(sys.modules, "ollama", types.SimpleNamespace(Client=Client, ResponseError=Exception))
+    from src.llm.providers import OllamaProvider
+
+    OllamaProvider("m")
+    assert {"timeout": settings.OLLAMA_TIMEOUT} in made and {} in made

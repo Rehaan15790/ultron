@@ -40,7 +40,7 @@ jobs:
           path: ~/.cache/huggingface
           key: whisper-${{ runner.os }}-small.en
 
-      - run: pytest -q
+      - run: pytest -q -rs
 
   # Cloud mode must work from requirements.txt alone: no Ollama, no
   # faster-whisper, no PyAV. Tests that need those skip themselves.

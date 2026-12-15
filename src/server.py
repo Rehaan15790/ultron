@@ -28,7 +28,7 @@ AUDIO_DIR = STATIC_DIR / "audio"
 AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
 # Number of generated clips to keep on disk before pruning the oldest.
-AUDIO_RETENTION = 5
+AUDIO_RETENTION = 30
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -71,19 +71,27 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 class ChatMessage(BaseModel):
-    text: str
+    text: str = Field(max_length=settings.MAX_RAW_LENGTH)
     # Per-tab conversation. Absent or unknown ids get their own session rather
     # than sharing one global history.
     session_id: str = Field("default", max_length=64)
 
 
+_prune_lock = threading.Lock()
+
+
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:   # pruned by another request in the meantime
+        return 0.0
+
+
 def _prune_old_audio() -> None:
-    clips = sorted(AUDIO_DIR.glob("response_*.mp3"), key=lambda p: p.stat().st_mtime)
-    for stale in clips[:-AUDIO_RETENTION]:
-        try:
-            stale.unlink()
-        except OSError:
-            pass
+    with _prune_lock:
+        clips = sorted(AUDIO_DIR.glob("response_*.mp3"), key=_mtime)
+        for stale in clips[:-AUDIO_RETENTION]:
+            stale.unlink(missing_ok=True)
 
 
 def _synthesize(text: str) -> str:
@@ -119,7 +127,7 @@ def _telemetry() -> dict:
 @app.get("/stats")
 async def stats():
     """Real host telemetry for the HUD readouts."""
-    return _telemetry()
+    return await asyncio.to_thread(_telemetry)
 
 
 @app.get("/config")
@@ -143,7 +151,10 @@ async def transcribe_endpoint(audio: UploadFile = File(...)):
         error = "Speech recognition runs in the browser (STT_PROVIDER=browser)."
         return JSONResponse(status_code=501, content={"error": error})
 
-    raw = await audio.read()
+    # Refuse on the declared size before buffering, and never read past the cap.
+    if audio.size is not None and audio.size > settings.STT_MAX_UPLOAD_BYTES:
+        return JSONResponse(status_code=413, content={"error": "Audio upload too large."})
+    raw = await audio.read(settings.STT_MAX_UPLOAD_BYTES + 1)
 
     if not raw:
         return JSONResponse(status_code=400, content={"error": "Empty audio upload."})
@@ -265,7 +276,8 @@ async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
     try:
         while True:
-            await websocket.send_json({"type": "telemetry", **_telemetry()})
+            # psutil can take a 100ms sample; keep it off the event loop.
+            await websocket.send_json({"type": "telemetry", **await asyncio.to_thread(_telemetry)})
             await asyncio.sleep(settings.TELEMETRY_INTERVAL)
     except WebSocketDisconnect:
         pass

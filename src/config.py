@@ -28,7 +28,10 @@ class Settings(BaseSettings):
     # Ollama Settings
     OLLAMA_HOST: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "qwen2.5:14b"
-    OLLAMA_TIMEOUT: float = 60.0
+    # Per-read timeout for replies. Generous because the first reply after a
+    # restart can include loading the model, but finite so a wedged Ollama
+    # cannot hold a session's turn lock forever. Warm-up has no limit.
+    OLLAMA_TIMEOUT: float = Field(180.0, gt=0)
     # Ollama unloads an idle model after ~4 minutes by default. Reloading 9GB
     # costs over two minutes, so the first message after any pause would hang.
     # This must be a duration WITH a unit - a bare "-1" is rejected with

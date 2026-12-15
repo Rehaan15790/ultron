@@ -31,12 +31,14 @@ class OllamaProvider:
         import ollama
 
         self._sdk = ollama
-        # No timeout: a cold 14B load legitimately takes minutes.
-        self._client = ollama.Client(host=base_url or settings.OLLAMA_HOST)
+        host = base_url or settings.OLLAMA_HOST
+        self._client = ollama.Client(host=host, timeout=settings.OLLAMA_TIMEOUT)
+        # No timeout for warm-up: a cold 14B load legitimately takes minutes.
+        self._warm_client = ollama.Client(host=host)
         self.model = model
 
-    def _chat(self, messages, num_predict, **kwargs):
-        return self._client.chat(
+    def _chat(self, messages, num_predict, client=None, **kwargs):
+        return (client or self._client).chat(
             model=self.model,
             messages=messages,
             options={"num_predict": num_predict},
@@ -67,7 +69,7 @@ class OllamaProvider:
         over two minutes to load cold, which the user would otherwise pay for
         on their first question.
         """
-        self._chat([{"role": "user", "content": "ok"}], 1)
+        self._chat([{"role": "user", "content": "ok"}], 1, client=self._warm_client)
 
 
 class AnthropicProvider:

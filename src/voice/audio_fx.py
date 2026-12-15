@@ -64,15 +64,23 @@ def deepen(mp3_bytes: bytes, factor: float) -> bytes:
         return mp3_bytes
 
     try:
-        in_container = av.open(io.BytesIO(mp3_bytes), "r")
-        in_stream = in_container.streams.audio[0]
-        ctx = in_stream.codec_context
-        sample_rate = ctx.sample_rate
+        with av.open(io.BytesIO(mp3_bytes), "r") as in_container:
+            return _shift(in_container, factor, av)
+    except Exception as e:
+        audit.log_event("audio_fx.error", {"error": str(e), "factor": factor})
+        return mp3_bytes
 
-        graph, src = _build_graph(sample_rate, ctx.layout.name, ctx.format.name, factor)
 
-        out_buffer = io.BytesIO()
-        out_container = av.open(out_buffer, "w", format="mp3")
+def _shift(in_container, factor: float, av) -> bytes:
+    in_stream = in_container.streams.audio[0]
+    ctx = in_stream.codec_context
+    sample_rate = ctx.sample_rate
+
+    graph, src = _build_graph(sample_rate, ctx.layout.name, ctx.format.name, factor)
+
+    out_buffer = io.BytesIO()
+    out_container = av.open(out_buffer, "w", format="mp3")
+    try:
         out_stream = out_container.add_stream("mp3", rate=sample_rate)
 
         def drain():
@@ -95,11 +103,7 @@ def deepen(mp3_bytes: bytes, factor: float) -> bytes:
 
         for packet in out_stream.encode(None):
             out_container.mux(packet)
-
+    finally:
         out_container.close()
-        in_container.close()
-        return out_buffer.getvalue()
+    return out_buffer.getvalue()
 
-    except Exception as e:
-        audit.log_event("audio_fx.error", {"error": str(e), "factor": factor})
-        return mp3_bytes
