@@ -142,8 +142,8 @@ def test_websocket_pushes_telemetry_not_a_bare_heartbeat():
     from fastapi.testclient import TestClient
     from src.server import app
 
-    with TestClient(app) as c:
-        with c.websocket_connect("/ws") as ws:
+    with TestClient(app, base_url="http://localhost") as c:
+        with c.websocket_connect("ws://localhost/ws") as ws:
             message = ws.receive_json()
     assert message["type"] == "telemetry"
     assert 0 <= message["cpu"] <= 100

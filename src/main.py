@@ -85,6 +85,9 @@ sessions = SessionStore(SYSTEM_PROMPT)
 
 NO_MEMORIES = "No specific user memories stored yet."
 
+# Short keywords match almost every fact: "forget: a" would wipe the store.
+MIN_FORGET_KEYWORD = 3
+
 def build_memory_context() -> str:
     """
     Render stored facts as SYSTEM context. Stored facts are user-supplied data,
@@ -163,15 +166,18 @@ def process_input(raw_input: str, session_id: str = "default") -> str:
         fact = clean_text[9:].strip()
         if fact:
             memory.add_memory(fact, "user_provided")
-            audit.log_event("memory.saved", {"fact": fact})
+            audit.log_event("memory.saved", {"chars": len(fact)})
             return "Memory updated. I have stored this fact."
         return "Memory update failed: No fact provided."
 
     if clean_text.lower().startswith("forget:"):
         keyword = clean_text[7:].strip()
         if keyword:
-            if memory.remove_memory(keyword):
-                audit.log_event("memory.forgotten", {"keyword": keyword})
+            if len(keyword) < MIN_FORGET_KEYWORD:
+                return f"Forget command failed: use a keyword of at least {MIN_FORGET_KEYWORD} characters."
+            removed = memory.remove_memory(keyword)
+            if removed:
+                audit.log_event("memory.forgotten", {"count": removed})
                 return f"Memory purged. I have forgotten anything related to '{keyword}'."
             return "No memory found matching that keyword."
         return "Forget command failed: No keyword provided."
@@ -185,7 +191,7 @@ def process_input(raw_input: str, session_id: str = "default") -> str:
 
     # 2b. Exact-match reflex intents
     tool_name = ReflexRouter.route(tokens)
-    audit.log_event("router.decision", {"tokens": tokens, "routed_to": tool_name or "deep_core"})
+    audit.log_event("router.decision", {"token_count": len(tokens), "routed_to": tool_name or "deep_core"})
 
     # 3. Execute Tool (if matched)
     if tool_name:

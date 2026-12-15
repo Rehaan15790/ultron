@@ -14,7 +14,7 @@ SAMPLE_AUDIO = Path(__file__).parent / "fixtures" / "speech_sample.mp3"
 @pytest.fixture(scope="module")
 def client():
     from src.server import app
-    with TestClient(app) as c:
+    with TestClient(app, base_url="http://localhost") as c:
         yield c
 
 

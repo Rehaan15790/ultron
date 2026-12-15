@@ -72,6 +72,11 @@ class Settings(BaseSettings):
     AUDIT_MAX_BYTES: int = Field(2_000_000, description="Rotate the audit log past this size")
     AUDIT_BACKUP_COUNT: int = Field(3, description="Rotated audit logs to keep")
 
+    # Hostnames the HUD server answers to. Anything else is refused, which
+    # blocks DNS rebinding. Add your machine's LAN name here only if you
+    # deliberately expose the HUD on your network.
+    ALLOWED_HOSTS: list[str] = ["localhost", "127.0.0.1", "::1"]
+
     # Telemetry push interval for the HUD websocket, in seconds.
     TELEMETRY_INTERVAL: float = 2.0
 

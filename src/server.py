@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from src.config import settings
 from src.main import process_input, warm_deep_core
 from src.security.audit import audit
+from src.security.origin_guard import OriginGuard
 from src.tools.p1_tools import read_cpu_percent, read_ram_percent
 from src.voice.stt import transcriber
 from src.voice.audio_fx import deepen
@@ -61,6 +62,9 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
 )
+# Added last so it runs first: nothing reaches a route from a foreign host
+# or origin.
+app.add_middleware(OriginGuard)
 
 # StaticFiles resolves and confines paths itself - no hand-rolled traversal risk.
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

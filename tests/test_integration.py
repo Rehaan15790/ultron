@@ -112,7 +112,7 @@ def test_static_route_rejects_encoded_traversal():
     from fastapi.testclient import TestClient
     from src.server import app
 
-    with TestClient(app) as c:
+    with TestClient(app, base_url="http://localhost") as c:
         for attack in [
             "/static/..%2fsrc%2fconfig.py",
             "/static/..%2fsrc%2fserver.py",
@@ -128,7 +128,7 @@ def test_stats_endpoint_returns_real_numbers():
     from fastapi.testclient import TestClient
     from src.server import app
 
-    with TestClient(app) as c:
+    with TestClient(app, base_url="http://localhost") as c:
         body = c.get("/stats").json()
         assert 0 <= body["cpu"] <= 100
         assert 0 < body["ram"] <= 100

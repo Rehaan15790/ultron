@@ -39,6 +39,8 @@ DENIED_PATTERNS = [
 DENIED_DIRS = {
     ".git", ".venv", "venv", "node_modules", "__pycache__",
     ".pytest_cache", ".mypy_cache", ".idea", ".vscode",
+    # The audit log records what the user said and asked to remember.
+    "logs",
 }
 
 # Extensions treated as binary and refused for reading.

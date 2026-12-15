@@ -43,18 +43,23 @@ class MemoryManager:
             print(f"Memory Error: {e}")
             return False
 
-    def remove_memory(self, keyword: str) -> bool:
-        """Remove any memory containing the keyword."""
+    def remove_memory(self, keyword: str) -> int:
+        """Remove every memory containing the keyword literally. Returns the count.
+
+        % and _ are LIKE wildcards, so they are escaped: otherwise
+        'forget: %' matches, and deletes, every stored fact.
+        """
+        escaped = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         try:
             with self.conn:
                 cursor = self.conn.execute(
-                    "DELETE FROM memories WHERE fact LIKE ?",
-                    (f"%{keyword}%",)
+                    "DELETE FROM memories WHERE fact LIKE ? ESCAPE '\\'",
+                    (f"%{escaped}%",)
                 )
-            return cursor.rowcount > 0
+            return cursor.rowcount
         except Exception as e:
             print(f"Memory Error: {e}")
-            return False
+            return 0
 
     def get_all_memories(self) -> str:
         cursor = self.conn.execute("SELECT fact, category FROM memories")
