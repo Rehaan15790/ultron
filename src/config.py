@@ -15,6 +15,11 @@ try:
 except Exception:
     pass
 
+# Everything is anchored to the project, not the working directory, so the
+# `ultron` command behaves the same from any folder.
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
 class Settings(BaseSettings):
     # P1 Strict Constraints
     MAX_INPUT_LENGTH: int = Field(2000, description="Max characters after normalization")
@@ -95,7 +100,7 @@ class Settings(BaseSettings):
     TTS_BASE_URL: str = ""
 
     # Paths
-    AUDIT_LOG_PATH: Path = Field(Path("logs/audit.jsonl"))
+    AUDIT_LOG_PATH: Path = Field(PROJECT_ROOT / "logs" / "audit.jsonl")
     AUDIT_MAX_BYTES: int = Field(2_000_000, description="Rotate the audit log past this size")
     AUDIT_BACKUP_COUNT: int = Field(3, description="Rotated audit logs to keep")
 
@@ -115,7 +120,7 @@ class Settings(BaseSettings):
     # Anchored to the project root, not the working directory: a relative path
     # meant launching from anywhere else silently started an empty memory.
     MEMORY_DB_PATH: Path = Field(
-        Path(__file__).resolve().parent.parent / "ultron_memory.db",
+        PROJECT_ROOT / "ultron_memory.db",
         description="SQLite file for stored facts",
     )
 
@@ -126,13 +131,13 @@ class Settings(BaseSettings):
     ALLOWED_TIERS: list[int] = [0, 1]
 
     # Sandbox root for Tier 1 tools. Everything outside this is unreachable.
-    TOOL_ROOT: Path = Field(Path("."), description="Project directory Ultron may read")
+    TOOL_ROOT: Path = Field(PROJECT_ROOT, description="Project directory Ultron may read")
     FS_MAX_READ_BYTES: int = Field(100_000, description="Refuse to read files larger than this")
     FS_MAX_LINES: int = Field(300, description="Max lines returned from one file")
     FS_MAX_RESULTS: int = Field(60, description="Max entries from a list/find/search")
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=PROJECT_ROOT / ".env",
         env_file_encoding="utf-8",
         extra="ignore"
     )
