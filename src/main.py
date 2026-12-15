@@ -1,3 +1,5 @@
+from collections.abc import Iterator
+
 # The tool modules are imported for their side effect: each registers its tools.
 import src.tools.p1_tools  # noqa: F401
 import src.tools.tier1_tools  # noqa: F401
@@ -7,7 +9,7 @@ from src.core.router import ReflexRouter
 from src.core.sessions import SessionStore
 from src.llm import LLMResponseError, active_model, get_provider
 from src.security.audit import audit
-from src.security.sanitizer import InputSanitizer, SanitizationError
+from src.security.sanitizer import InputSanitizer, SanitizationError, StreamingOutputSanitizer
 from src.tools.registry import gate, registry
 
 
@@ -148,44 +150,81 @@ def _execute(tool_name: str, argument: str) -> str:
         return "Tool execution failed."
 
 
+class ErrorReply(str):
+    """
+    The closing chunk of a Deep Core turn that failed and was rolled back.
+    A str, so joining a reply is unaffected; streaming callers can tell it apart.
+    """
+
+
+# A stream that dies after partial output: what was shown stays on screen,
+# but the turn is rolled back, so the reply says it was not kept.
+INTERRUPTED = " [Deep Core link lost mid-reply. That answer was not saved.]"
+
+
 def process_input(raw_input: str, session_id: str = "default") -> str:
+    """One whole reply. Deep Core is asked with chat(), so nothing is partial."""
+    return "".join(_turn(raw_input, session_id, streaming=False))
+
+
+def process_input_stream(raw_input: str, session_id: str = "default") -> Iterator[str]:
+    """
+    The same turn as process_input, as chunks: one chunk for rejections, memory
+    commands and tools; sanitized deltas for Deep Core. A failed Deep Core turn
+    ends with an ErrorReply chunk and leaves history as it was before the turn,
+    including when the stream fails after partial output or the consumer
+    closes the generator early.
+    """
+    return _turn(raw_input, session_id, streaming=True)
+
+
+def _turn(raw_input: str, session_id: str, streaming: bool) -> Iterator[str]:
+    reply, clean_text = _route(raw_input)
+    if reply is not None:
+        yield reply
+    else:
+        yield from _deep_core(clean_text, session_id, streaming)
+
+
+def _route(raw_input: str) -> tuple[str | None, str]:
+    """(reply, clean_text): a reply for everything Deep Core is not needed for."""
     try:
         clean_text, tokens = InputSanitizer.sanitize(raw_input)
         audit.log_event("router.decision", {"input_length": len(clean_text)})
     except SanitizationError as e:
-        return f"Input rejected: {e}"
+        return f"Input rejected: {e}", ""
 
     if not tokens:
-        return "Please provide a valid command."
+        return "Please provide a valid command.", clean_text
 
     # 1.5. EXPLICIT MEMORY CHECK
     if clean_text.lower().startswith("remember:"):
         fact = clean_text[9:].strip()
         if not fact:
-            return "Memory update failed: No fact provided."
+            return "Memory update failed: No fact provided.", clean_text
         if not memory.add_memory(fact, "user_provided"):
-            return "Memory update failed: that fact is too long or contains reserved markers."
+            return "Memory update failed: that fact is too long or contains reserved markers.", clean_text
         audit.log_event("memory.saved", {"chars": len(fact)})
-        return "Memory updated. I have stored this fact."
+        return "Memory updated. I have stored this fact.", clean_text
 
     if clean_text.lower().startswith("forget:"):
         keyword = clean_text[7:].strip()
-        if keyword:
-            if len(keyword) < MIN_FORGET_KEYWORD:
-                return f"Forget command failed: use a keyword of at least {MIN_FORGET_KEYWORD} characters."
-            removed = memory.remove_memory(keyword)
-            if removed:
-                audit.log_event("memory.forgotten", {"count": removed})
-                return f"Memory purged. I have forgotten anything related to '{keyword}'."
-            return "No memory found matching that keyword."
-        return "Forget command failed: No keyword provided."
+        if not keyword:
+            return "Forget command failed: No keyword provided.", clean_text
+        if len(keyword) < MIN_FORGET_KEYWORD:
+            return f"Forget command failed: use a keyword of at least {MIN_FORGET_KEYWORD} characters.", clean_text
+        removed = memory.remove_memory(keyword)
+        if removed:
+            audit.log_event("memory.forgotten", {"count": removed})
+            return f"Memory purged. I have forgotten anything related to '{keyword}'.", clean_text
+        return "No memory found matching that keyword.", clean_text
 
     # 2a. Parameterized commands ("read: src/main.py")
     command = ReflexRouter.route_command(clean_text)
     if command:
         tool_name, argument = command
         audit.log_event("router.decision", {"routed_to": tool_name, "has_argument": bool(argument)})
-        return _execute(tool_name, argument)
+        return _execute(tool_name, argument), clean_text
 
     # 2b. Exact-match reflex intents
     tool_name = ReflexRouter.route(tokens)
@@ -193,38 +232,60 @@ def process_input(raw_input: str, session_id: str = "default") -> str:
 
     # 3. Execute Tool (if matched)
     if tool_name:
-        return _execute(tool_name, clean_text)
+        return _execute(tool_name, clean_text), clean_text
+    return None, clean_text
 
-    # 4. Deep Core (LLM fallback) with SAFE MEMORY INJECTION
+
+def _deep_core(clean_text: str, session_id: str, streaming: bool) -> Iterator[str]:
+    """Deep Core (LLM fallback) with SAFE MEMORY INJECTION."""
     history = sessions.get(session_id)
-    # Per-session turn lock: a second request on this session waits for the
-    # first reply instead of interleaving user/user/assistant/assistant.
-    # Other sessions are unaffected while the model call runs.
+    # Per-session turn lock, held until the reply is saved or rolled back -
+    # across every yield when streaming: a second request on this session
+    # waits instead of interleaving user/user/assistant/assistant. Other
+    # sessions are unaffected while the model call runs. A plain Lock, since a
+    # streamed turn may be resumed on a different worker thread.
     with history.turn_lock:
         history.add_user_message(clean_text)
+        output = StreamingOutputSanitizer()
+        parts = []
         try:
-            ai_text = get_provider().chat(
-                history.get_messages(system_context=build_system_context()),
-                settings.llm_max_tokens,
-            )
-            safe_text = InputSanitizer.sanitize_output(ai_text)
-            history.add_assistant_message(safe_text)
-            return safe_text
-
-        except LLMResponseError as e:
+            messages = history.get_messages(system_context=build_system_context())
+            provider = get_provider()
+            max_tokens = settings.llm_max_tokens
+            deltas = (provider.stream(messages, max_tokens) if streaming
+                      else [provider.chat(messages, max_tokens)])
+            for delta in deltas:
+                if safe := output.feed(delta):
+                    parts.append(safe)
+                    yield safe
+            if not parts:
+                raise LLMResponseError("no text left after output sanitizing")
+        except GeneratorExit:
+            # The consumer went away (client disconnected): nothing was saved.
             history.pop_last()
-            audit.log_event("llm.error", {
-                "provider": settings.LLM_PROVIDER, "error": "response_error", "details": str(e),
-            })
-            return "Deep Core encountered a response error."
+            audit.log_event("llm.stream_abandoned", {"provider": settings.LLM_PROVIDER, "chars": len("".join(parts))})
+            raise
         except Exception as e:
-            # Also covers a missing SDK package or credentials for the chosen provider.
             history.pop_last()
-            audit.log_event("llm.error", {
-                "provider": settings.LLM_PROVIDER, "error": "connection_or_unknown",
-                "details": f"{type(e).__name__}: {e}",
-            })
-            return "Deep Core is currently offline or unreachable. Reflex tools still work."
+            yield _failure(e, partial=bool(parts))
+            return
+        history.add_assistant_message("".join(parts))
+
+
+def _failure(error: Exception, partial: bool) -> ErrorReply:
+    """Audit a failed Deep Core turn and say so; the caller has rolled it back."""
+    if isinstance(error, LLMResponseError):
+        kind, details = "response_error", str(error)
+        message = "Deep Core encountered a response error."
+    else:
+        # Also covers a missing SDK package or credentials for the chosen provider.
+        kind, details = "connection_or_unknown", f"{type(error).__name__}: {error}"
+        message = "Deep Core is currently offline or unreachable. Reflex tools still work."
+    audit.log_event("llm.error", {
+        "provider": settings.LLM_PROVIDER, "error": kind, "details": details, "partial": partial,
+    })
+    return ErrorReply(INTERRUPTED if partial else message)
+
 
 def main():
     print("--- ULTRON P1 ONLINE ---")
@@ -236,8 +297,10 @@ def main():
             if user_input.lower().strip() == 'exit':
                 break
             
-            response = process_input(user_input, session_id="cli")
-            print(f"ULTRON: {response}")
+            print("ULTRON: ", end="", flush=True)
+            for chunk in process_input_stream(user_input, session_id="cli"):
+                print(chunk, end="", flush=True)
+            print()
             
         except KeyboardInterrupt:
             print("\nExiting...")

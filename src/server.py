@@ -1,18 +1,21 @@
 import asyncio
+import json
+import re
 import threading
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 
+import anyio
 from fastapi import FastAPI, File, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from src.config import settings
 from src.llm import active_model
-from src.main import process_input, warm_deep_core
+from src.main import ErrorReply, process_input, process_input_stream, warm_deep_core
 from src.security.audit import audit
 from src.security.origin_guard import OriginGuard
 from src.tools.p1_tools import read_cpu_percent, read_ram_percent
@@ -161,23 +164,99 @@ async def transcribe_endpoint(audio: UploadFile = File(...)):
     return {"text": text}
 
 
+async def _speak(text: str) -> str | None:
+    """audio_url for a finished reply, or None: too long, client-side TTS, or a TTS failure."""
+    speakable = bool(text) and len(text) <= settings.TTS_MAX_CHARS
+    if text and not speakable:
+        audit.log_event("tts.skipped", {"chars": len(text), "reason": "too_long"})
+    if not (speakable and tts.server_side()):
+        return None
+    try:
+        filename = await asyncio.to_thread(_synthesize, text)
+    except Exception as e:
+        audit.log_event("tts.error", {"error": str(e)})
+        return None
+    return f"/static/audio/{filename}"
+
+
 @app.post("/chat")
 async def chat_endpoint(message: ChatMessage):
     response_text = await asyncio.to_thread(process_input, message.text, message.session_id)
+    return {"response": response_text, "audio_url": await _speak(response_text)}
 
-    audio_url = None
-    speakable = bool(response_text) and len(response_text) <= settings.TTS_MAX_CHARS
-    if response_text and not speakable:
-        audit.log_event("tts.skipped", {"chars": len(response_text), "reason": "too_long"})
 
-    if speakable and tts.server_side():
-        try:
-            filename = await asyncio.to_thread(_synthesize, response_text)
-            audio_url = f"/static/audio/{filename}"
-        except Exception as e:
-            audit.log_event("tts.error", {"error": str(e)})
+# A sentence ends at terminal punctuation (plus closing quotes/brackets)
+# followed by whitespace, or at a newline.
+_SENTENCE = re.compile(r".*?(?:[.!?\u2026]+[\"')\]]*(?=\s)|\n)", re.S)
 
-    return {"response": response_text, "audio_url": audio_url}
+
+class SentenceSplitter:
+    """Cut streamed text into whole sentences as soon as each one is complete."""
+
+    def __init__(self):
+        self._buffer = ""
+
+    def feed(self, text: str) -> list[str]:
+        self._buffer += text
+        sentences = []
+        while match := _SENTENCE.match(self._buffer):
+            self._buffer = self._buffer[match.end():]
+            if sentence := match.group().strip():
+                sentences.append(sentence)
+        return sentences
+
+    def flush(self) -> list[str]:
+        rest, self._buffer = self._buffer.strip(), ""
+        return [rest] if rest else []
+
+
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+async def _reply_chunks(message: ChatMessage):
+    chunks = process_input_stream(message.text, message.session_id)
+    try:
+        # Each next() runs in a worker thread: providers block on the network.
+        while (chunk := await anyio.to_thread.run_sync(next, chunks, None)) is not None:
+            yield chunk
+    except Exception as e:
+        # Headers are already sent, so a fault can only be reported in-stream.
+        audit.log_event("chat_stream.error", {"error": type(e).__name__})
+        yield ErrorReply("System fault while generating the reply.")
+    finally:
+        # Close in a thread, shielded from cancellation: closing rolls back an
+        # unfinished turn and releases its session's turn lock.
+        with anyio.CancelScope(shield=True):
+            await anyio.to_thread.run_sync(chunks.close)
+
+
+async def _chat_events(message: ChatMessage):
+    sentences = SentenceSplitter()
+    parts = []
+    async with aclosing(_reply_chunks(message)) as chunks:
+        async for chunk in chunks:
+            if isinstance(chunk, ErrorReply):
+                yield _sse("error", {"message": chunk.strip(), "partial": bool(parts)})
+            parts.append(chunk)
+            yield _sse("delta", {"text": chunk})
+            for sentence in sentences.feed(chunk):
+                yield _sse("sentence", {"text": sentence})
+    for sentence in sentences.flush():
+        yield _sse("sentence", {"text": sentence})
+
+    response_text = "".join(parts)
+    yield _sse("done", {"response": response_text, "audio_url": await _speak(response_text)})
+
+
+@app.post("/chat/stream")
+async def chat_stream_endpoint(message: ChatMessage):
+    """/chat as Server-Sent Events; the event contract is in the README."""
+    return StreamingResponse(
+        _chat_events(message),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.websocket("/ws")

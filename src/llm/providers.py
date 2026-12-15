@@ -1,10 +1,23 @@
 """Concrete Deep Core backends. Each imports its SDK in __init__, not at module load."""
+from collections.abc import Iterator
+
 from src.config import settings
 from src.llm import LLMResponseError
 
 # Thinking spends from the same max_tokens budget as the reply on models that
 # think by default, so a 90-token cap could be used up before any text appears.
 THINKING_HEADROOM = 2048
+
+
+def _require_text(deltas: Iterator[str]) -> Iterator[str]:
+    """Pass deltas through; a stream that produced no visible text is an error, as in chat()."""
+    seen = False
+    for delta in deltas:
+        if delta:
+            seen = seen or not delta.isspace()
+            yield delta
+    if not seen:
+        raise LLMResponseError("no usable text")
 
 
 class OllamaProvider:
@@ -22,12 +35,13 @@ class OllamaProvider:
         self._client = ollama.Client(host=base_url or settings.OLLAMA_HOST)
         self.model = model
 
-    def _chat(self, messages, num_predict):
+    def _chat(self, messages, num_predict, **kwargs):
         return self._client.chat(
             model=self.model,
             messages=messages,
             options={"num_predict": num_predict},
             keep_alive=settings.OLLAMA_KEEP_ALIVE,
+            **kwargs,
         )
 
     def chat(self, messages: list[dict], max_tokens: int) -> str:
@@ -36,6 +50,16 @@ class OllamaProvider:
         except self._sdk.ResponseError as e:
             raise LLMResponseError(str(e)) from e
         return response["message"]["content"]
+
+    def stream(self, messages: list[dict], max_tokens: int) -> Iterator[str]:
+        return _require_text(self._deltas(messages, max_tokens))
+
+    def _deltas(self, messages, max_tokens):
+        try:
+            for chunk in self._chat(messages, max_tokens, stream=True):
+                yield chunk["message"]["content"]
+        except self._sdk.ResponseError as e:
+            raise LLMResponseError(str(e)) from e
 
     def warm(self) -> None:
         """
@@ -75,16 +99,18 @@ class AnthropicProvider:
                     "output_config": {"effort": "low"}}
         return {"max_tokens": max(max_tokens, THINKING_HEADROOM)}
 
-    def chat(self, messages: list[dict], max_tokens: int) -> str:
+    def _request(self, messages: list[dict], max_tokens: int) -> dict:
         system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
-        turns = [m for m in messages if m["role"] != "system"]
+        return {
+            "model": self.model,
+            "messages": [m for m in messages if m["role"] != "system"],
+            **({"system": system} if system else {}),
+            **self._tuning(max_tokens),
+        }
+
+    def chat(self, messages: list[dict], max_tokens: int) -> str:
         try:
-            response = self._client.messages.create(
-                model=self.model,
-                messages=turns,
-                **({"system": system} if system else {}),
-                **self._tuning(max_tokens),
-            )
+            response = self._client.messages.create(**self._request(messages, max_tokens))
         except self._sdk.APIStatusError as e:
             raise LLMResponseError(f"{e.status_code}: {type(e).__name__}") from e
 
@@ -92,6 +118,20 @@ class AnthropicProvider:
         if response.stop_reason == "refusal" or not text:
             raise LLMResponseError(f"no usable text (stop_reason={response.stop_reason})")
         return text
+
+    def stream(self, messages: list[dict], max_tokens: int) -> Iterator[str]:
+        return _require_text(self._deltas(messages, max_tokens))
+
+    def _deltas(self, messages, max_tokens):
+        try:
+            with self._client.messages.stream(**self._request(messages, max_tokens)) as stream:
+                yield from stream.text_stream
+                stop_reason = stream.get_final_message().stop_reason
+        except self._sdk.APIStatusError as e:
+            raise LLMResponseError(f"{e.status_code}: {type(e).__name__}") from e
+        # A refusal can arrive after some text has already streamed.
+        if stop_reason == "refusal":
+            raise LLMResponseError("stop_reason=refusal")
 
     def warm(self) -> None:
         """Nothing to load; a request here would only spend tokens."""
@@ -120,6 +160,21 @@ class OpenAICompatibleProvider:
         if not text:
             raise LLMResponseError("no usable text")
         return text
+
+    def stream(self, messages: list[dict], max_tokens: int) -> Iterator[str]:
+        return _require_text(self._deltas(messages, max_tokens))
+
+    def _deltas(self, messages, max_tokens):
+        try:
+            with self._client.chat.completions.create(
+                model=self.model, messages=messages, max_tokens=max_tokens, stream=True,
+            ) as stream:
+                for chunk in stream:
+                    # Some servers end with a usage-only chunk that has no choices.
+                    if chunk.choices and chunk.choices[0].delta.content:
+                        yield chunk.choices[0].delta.content
+        except self._sdk.APIStatusError as e:
+            raise LLMResponseError(f"{e.status_code}: {type(e).__name__}") from e
 
     def warm(self) -> None:
         """Nothing to load; a request here would only spend tokens."""
