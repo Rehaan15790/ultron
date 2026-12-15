@@ -1855,8 +1855,7 @@ async function sendMessage(spokenText, fromVoice = false) {
             await streamReply(request, ctrl, t0);
         } catch (err) {
             if (!(err instanceof StreamUnavailable) || ctrl.signal.aborted) throw err;
-            // An older server without /chat/stream, or it failed before any
-            // event: the plain JSON endpoint.
+            // An older server without /chat/stream: the plain JSON endpoint.
             await chatReply(request, t0);
         }
     } catch (error) {
@@ -1879,16 +1878,14 @@ async function sendMessage(spokenText, fromVoice = false) {
 // sentence, finish at `done`.
 async function streamReply(request, ctrl, t0) {
     let res;
-    try {
-        res = await fetch('/chat/stream', request);
-    } catch (err) {
-        if (ctrl.signal.aborted) throw err;
-        throw new StreamUnavailable(err.message);
-    }
+    // Fall back to /chat only when the server plainly has no stream endpoint.
+    // Once it has accepted /chat/stream the directive may already have run,
+    // and resending it would run remember: or a tool twice.
+    res = await fetch('/chat/stream', request);
     const type = res.headers.get('content-type') || '';
-    if (!res.ok || !res.body || !type.startsWith('text/event-stream')) {
-        throw new StreamUnavailable(`HTTP ${res.status}`);
-    }
+    if (res.status === 404 || res.status === 405) throw new StreamUnavailable(`HTTP ${res.status}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.body || !type.startsWith('text/event-stream')) throw new StreamUnavailable('not an event stream');
 
     const live = () => chatAbort === ctrl;
     const speakLive = browserTtsAvailable() && voiceOut;
@@ -1954,13 +1951,7 @@ async function streamReply(request, ctrl, t0) {
     const decoder = new TextDecoder();
     try {
         while (!done) {
-            let chunk;
-            try {
-                chunk = await reader.read();
-            } catch (err) {
-                if (ctrl.signal.aborted || sawEvent) throw err;
-                throw new StreamUnavailable(err.message);
-            }
+            const chunk = await reader.read();
             if (chunk.done) { feed(decoder.decode(), true); break; }
             feed(decoder.decode(chunk.value, { stream: true }));
         }
@@ -1979,7 +1970,6 @@ async function streamReply(request, ctrl, t0) {
         throw e;
     }
     if (!done) {
-        if (!sawEvent) throw new StreamUnavailable('empty stream');
         closeEntry(' [LINK LOST]');
         if (speech) speech.end();
         throw new Error('stream ended before the reply was complete');
