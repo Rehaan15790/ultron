@@ -41,3 +41,17 @@ jobs:
           key: whisper-${{ runner.os }}-small.en
 
       - run: pytest -q
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      # Pinned so a new ruff release cannot fail CI with rules nobody chose.
+      - run: pip install ruff==0.16.9
+
+      - run: ruff check --output-format=github .

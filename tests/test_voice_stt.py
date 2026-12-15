@@ -7,7 +7,6 @@ from fastapi.testclient import TestClient
 from src.config import settings
 from src.voice import stt
 
-
 SAMPLE_AUDIO = Path(__file__).parent / "fixtures" / "speech_sample.mp3"
 
 

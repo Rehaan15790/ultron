@@ -1,9 +1,10 @@
 import json
 import logging
+from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
-from datetime import datetime, timezone
-from pathlib import Path
+
 from src.config import settings
+
 
 class AuditLogger:
     def __init__(self):
@@ -34,7 +35,7 @@ class AuditLogger:
         event_type: router.decision | tool.allowed | tool.denied | tool.error | ollama.error | model.anomaly
         """
         record = {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "event": event_type,
             "details": details
         }

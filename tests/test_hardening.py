@@ -2,13 +2,10 @@
 import re
 from pathlib import Path
 
-import pytest
-
 import src.main as ultron
 from src.config import Settings, settings
 from src.core.memory import MemoryManager
 from src.core.sessions import SessionStore
-
 
 INDEX_HTML = Path(__file__).parent.parent / "static" / "index.html"
 
@@ -124,6 +121,7 @@ def test_blank_facts_are_rejected(tmp_path):
 
 def test_audit_handler_rotates():
     from logging.handlers import RotatingFileHandler
+
     from src.security.audit import audit
 
     handlers = [h for h in audit.logger.handlers if isinstance(h, RotatingFileHandler)]
@@ -140,11 +138,11 @@ def test_removed_dead_script_stays_removed():
 
 def test_websocket_pushes_telemetry_not_a_bare_heartbeat():
     from fastapi.testclient import TestClient
+
     from src.server import app
 
-    with TestClient(app, base_url="http://localhost") as c:
-        with c.websocket_connect("ws://localhost/ws") as ws:
-            message = ws.receive_json()
+    with TestClient(app, base_url="http://localhost") as c, c.websocket_connect("ws://localhost/ws") as ws:
+        message = ws.receive_json()
     assert message["type"] == "telemetry"
     assert 0 <= message["cpu"] <= 100
     assert 0 < message["ram"] <= 100

@@ -47,13 +47,14 @@ def test_same_origin_post_is_accepted(client):
 
 
 def test_websocket_from_foreign_origin_is_refused(client):
-    with pytest.raises(WebSocketDisconnect):
-        with client.websocket_connect("ws://localhost:8000/ws", headers={"Origin": "https://evil.example"}) as ws:
-            ws.receive_json()
+    url, evil = "ws://localhost:8000/ws", {"Origin": "https://evil.example"}
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect(url, headers=evil) as ws:
+        ws.receive_json()
 
 
 def test_websocket_from_hud_origin_is_accepted(client):
-    with client.websocket_connect("ws://localhost:8000/ws", headers={"Origin": "http://localhost:8000"}) as ws:
+    hud = {"Origin": "http://localhost:8000"}
+    with client.websocket_connect("ws://localhost:8000/ws", headers=hud) as ws:
         assert ws.receive_json()["type"] == "telemetry"
 
 

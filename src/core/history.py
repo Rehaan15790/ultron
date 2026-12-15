@@ -1,12 +1,17 @@
-from typing import List, Dict, Any
+import threading
+from typing import Any
+
 
 class HistoryManager:
     def __init__(self, system_message: str):
         if not system_message:
             raise ValueError("System message cannot be empty")
         self.system_message = system_message
-        self.conversation: List[Dict[str, str]] = []
+        self.conversation: list[dict[str, str]] = []
         self.max_turns = 20 # P1 simple truncation limit
+        # Held for a whole turn (user message -> model call -> reply or
+        # rollback) so concurrent requests on one session cannot interleave.
+        self.turn_lock = threading.Lock()
 
     def add_user_message(self, text: str):
         self.conversation.append({"role": "user", "content": text})
@@ -19,7 +24,7 @@ class HistoryManager:
         if self.conversation:
             self.conversation.pop()
 
-    def get_messages(self, system_context: str = "") -> List[Dict[str, Any]]:
+    def get_messages(self, system_context: str = "") -> list[dict[str, Any]]:
         """
         Build the message list. `system_context` (e.g. user profile memory) is
         appended to the SYSTEM message at call time rather than stored in the
@@ -34,6 +39,10 @@ class HistoryManager:
         # Truncate if conversation gets too long (keep the most recent turns)
         if len(self.conversation) > self.max_turns * 2:
             self.conversation = self.conversation[-(self.max_turns * 2):]
+            # A rolled-back turn can leave an odd count, so the cut may land
+            # mid-turn; never open the window on an orphaned assistant reply.
+            while self.conversation and self.conversation[0]["role"] != "user":
+                self.conversation.pop(0)
 
         messages.extend(self.conversation)
         return messages

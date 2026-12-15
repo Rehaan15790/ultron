@@ -1,14 +1,13 @@
 import asyncio
-import os
 import threading
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from src.config import settings
@@ -16,8 +15,8 @@ from src.main import process_input, warm_deep_core
 from src.security.audit import audit
 from src.security.origin_guard import OriginGuard
 from src.tools.p1_tools import read_cpu_percent, read_ram_percent
-from src.voice.stt import transcriber
 from src.voice.audio_fx import deepen
+from src.voice.stt import transcriber
 
 BASE_DIR = Path(__file__).parent.parent
 STATIC_DIR = BASE_DIR / "static"

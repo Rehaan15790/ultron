@@ -1,5 +1,6 @@
 import datetime
-from src.tools.registry import registry, Tool
+
+from src.tools.registry import Tool, registry
 
 try:
     import psutil
