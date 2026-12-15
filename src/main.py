@@ -1,3 +1,4 @@
+import threading
 from collections.abc import Iterator
 
 # The tool modules are imported for their side effect: each registers its tools.
@@ -161,6 +162,15 @@ class ErrorReply(str):
 # but the turn is rolled back, so the reply says it was not kept.
 INTERRUPTED = " [Deep Core link lost mid-reply. That answer was not saved.]"
 
+# Every turn waiting for a session's lock parks a worker thread. Unbounded,
+# a burst of requests on one session filled the whole thread pool, so the
+# turn holding the lock could never get a thread to finish: a permanent hang.
+# A capped queue and a deadline keep that from happening.
+MAX_WAITING_TURNS = 3
+TURN_WAIT_SECONDS = 60.0
+BUSY = "Still answering your previous directive. Try again in a moment."
+_waiting_guard = threading.Lock()
+
 
 def process_input(raw_input: str, session_id: str = "default") -> str:
     """One whole reply. Deep Core is asked with chat(), so nothing is partial."""
@@ -236,40 +246,62 @@ def _route(raw_input: str) -> tuple[str | None, str]:
     return None, clean_text
 
 
+def _acquire_turn(history) -> bool:
+    with _waiting_guard:
+        if history.waiting >= MAX_WAITING_TURNS:
+            return False
+        history.waiting += 1
+    try:
+        return history.turn_lock.acquire(timeout=TURN_WAIT_SECONDS)
+    finally:
+        with _waiting_guard:
+            history.waiting -= 1
+
+
 def _deep_core(clean_text: str, session_id: str, streaming: bool) -> Iterator[str]:
     """Deep Core (LLM fallback) with SAFE MEMORY INJECTION."""
     history = sessions.get(session_id)
+    if not _acquire_turn(history):
+        audit.log_event("llm.turn_refused", {"reason": "session_busy"})
+        yield ErrorReply(BUSY)
+        return
+    try:
+        yield from _locked_turn(history, clean_text, streaming)
+    finally:
+        history.turn_lock.release()
+
+
+def _locked_turn(history, clean_text: str, streaming: bool) -> Iterator[str]:
     # Per-session turn lock, held until the reply is saved or rolled back -
     # across every yield when streaming: a second request on this session
     # waits instead of interleaving user/user/assistant/assistant. Other
     # sessions are unaffected while the model call runs. A plain Lock, since a
     # streamed turn may be resumed on a different worker thread.
-    with history.turn_lock:
-        history.add_user_message(clean_text)
-        output = StreamingOutputSanitizer()
-        parts = []
-        try:
-            messages = history.get_messages(system_context=build_system_context())
-            provider = get_provider()
-            max_tokens = settings.llm_max_tokens
-            deltas = (provider.stream(messages, max_tokens) if streaming
-                      else [provider.chat(messages, max_tokens)])
-            for delta in deltas:
-                if safe := output.feed(delta):
-                    parts.append(safe)
-                    yield safe
-            if not parts:
-                raise LLMResponseError("no text left after output sanitizing")
-        except GeneratorExit:
-            # The consumer went away (client disconnected): nothing was saved.
-            history.pop_last()
-            audit.log_event("llm.stream_abandoned", {"provider": settings.LLM_PROVIDER, "chars": len("".join(parts))})
-            raise
-        except Exception as e:
-            history.pop_last()
-            yield _failure(e, partial=bool(parts))
-            return
-        history.add_assistant_message("".join(parts))
+    history.add_user_message(clean_text)
+    output = StreamingOutputSanitizer()
+    parts = []
+    try:
+        messages = history.get_messages(system_context=build_system_context())
+        provider = get_provider()
+        max_tokens = settings.llm_max_tokens
+        deltas = (provider.stream(messages, max_tokens) if streaming
+                  else [provider.chat(messages, max_tokens)])
+        for delta in deltas:
+            if safe := output.feed(delta):
+                parts.append(safe)
+                yield safe
+        if not parts:
+            raise LLMResponseError("no text left after output sanitizing")
+    except GeneratorExit:
+        # The consumer went away (client disconnected): nothing was saved.
+        history.pop_last()
+        audit.log_event("llm.stream_abandoned", {"provider": settings.LLM_PROVIDER, "chars": len("".join(parts))})
+        raise
+    except Exception as e:
+        history.pop_last()
+        yield _failure(e, partial=bool(parts))
+        return
+    history.add_assistant_message("".join(parts))
 
 
 def _failure(error: Exception, partial: bool) -> ErrorReply:

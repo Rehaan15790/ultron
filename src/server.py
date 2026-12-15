@@ -245,9 +245,11 @@ async def _reply_chunks(message: ChatMessage):
 async def _chat_events(message: ChatMessage):
     sentences = SentenceSplitter()
     parts = []
+    broken = False
     async with aclosing(_reply_chunks(message)) as chunks:
         async for chunk in chunks:
             if isinstance(chunk, ErrorReply):
+                broken = broken or bool(parts)
                 yield _sse("error", {"message": chunk.strip(), "partial": bool(parts)})
             parts.append(chunk)
             yield _sse("delta", {"text": chunk})
@@ -257,7 +259,10 @@ async def _chat_events(message: ChatMessage):
         yield _sse("sentence", {"text": sentence})
 
     response_text = "".join(parts)
-    yield _sse("done", {"response": response_text, "audio_url": await _speak(response_text)})
+    # A reply cut off mid-stream is not spoken, matching browser speech, which
+    # stops at the error event.
+    audio_url = None if broken else await _speak(response_text)
+    yield _sse("done", {"response": response_text, "audio_url": audio_url})
 
 
 @app.post("/chat/stream")

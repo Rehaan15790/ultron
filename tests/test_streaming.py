@@ -130,6 +130,7 @@ def test_reply_that_is_only_escape_codes_is_an_error(monkeypatch):
 def test_turn_lock_is_held_across_a_stream(monkeypatch):
     reply = model(lambda messages: ["reply to ", messages[-1]["content"]], delay=0.005)
     monkeypatch.setattr(ultron, "get_provider", reply)
+    monkeypatch.setattr(ultron, "MAX_WAITING_TURNS", 100)   # this test is about ordering, not the cap
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(lambda i: "".join(ultron.process_input_stream(f"question {i}", "shared")), range(12)))
 
@@ -390,3 +391,51 @@ def test_ollama_stream_errors_are_response_errors(monkeypatch):
     provider, _ = ollama_sdk(monkeypatch, ["Lo"], fail=True)
     with pytest.raises(LLMResponseError):
         list(provider.stream(MESSAGES, 40))
+
+
+# --- Second review: bounded waiting, terminal control characters ---
+
+def test_a_burst_on_one_session_is_capped_instead_of_parking_threads(monkeypatch):
+    gate = threading.Event()
+
+    class Held:
+        def stream(self, messages, max_tokens):
+            gate.wait(5)
+            yield "done."
+
+    monkeypatch.setattr(ultron, "get_provider", Held)
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        futures = [pool.submit(lambda: "".join(ultron.process_input_stream("hello there", "burst")))
+                   for _ in range(10)]
+        time.sleep(0.3)
+        gate.set()
+        replies = [f.result() for f in futures]
+    busy = [r for r in replies if r == ultron.BUSY]
+    assert len(busy) == 10 - 1 - ultron.MAX_WAITING_TURNS
+    assert len(conversation("burst")) == 2 * (10 - len(busy))
+
+
+def test_lock_wait_has_a_deadline(monkeypatch):
+    monkeypatch.setattr(ultron, "TURN_WAIT_SECONDS", 0.05)
+    history = ultron.sessions.get("stuck")
+    history.turn_lock.acquire()
+    try:
+        assert ultron.process_input("hello there", "stuck") == ultron.BUSY
+    finally:
+        history.turn_lock.release()
+    assert history.waiting == 0
+
+
+@pytest.mark.parametrize("payload", [
+    "\x1b\x1b[0m[31mRED", "\x1b\x1b[0m]52;c;aGk=\x07", "\x9b31mRED", "ok\rFAKE", "a\bb", "\x1b]0;TITLE\x07",
+])
+def test_no_terminal_control_survives_sanitizing(payload):
+    for out in (InputSanitizer.sanitize_output(payload),
+                "".join(StreamingOutputSanitizer().feed(c) for c in payload)):
+        assert not any(ch in out for ch in "\x1b\x9b\x07\r\b"), repr(out)
+
+
+def test_streaming_sanitizer_does_not_buffer_an_endless_escape():
+    s = StreamingOutputSanitizer()
+    out = s.feed("hi \x1b[") + "".join(s.feed("1" * 50) for _ in range(20))
+    assert len(s._pending) <= 64 and "1" * 100 in out

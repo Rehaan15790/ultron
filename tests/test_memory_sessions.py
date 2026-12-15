@@ -128,6 +128,7 @@ def test_concurrent_turns_in_one_session_stay_alternating(isolated_memory, monke
             return f"reply to {messages[-1]['content']}"
 
     monkeypatch.setattr(ultron, "get_provider", SlowModel)
+    monkeypatch.setattr(ultron, "MAX_WAITING_TURNS", 100)   # ordering, not the cap
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(lambda i: ultron.process_input(f"question {i}", "shared"), range(16)))
 

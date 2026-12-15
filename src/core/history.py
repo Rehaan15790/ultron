@@ -12,6 +12,7 @@ class HistoryManager:
         # Held for a whole turn (user message -> model call -> reply or
         # rollback) so concurrent requests on one session cannot interleave.
         self.turn_lock = threading.Lock()
+        self.waiting = 0   # turns queued for turn_lock; guarded in src.main
 
     def add_user_message(self, text: str):
         self.conversation.append({"role": "user", "content": text})
