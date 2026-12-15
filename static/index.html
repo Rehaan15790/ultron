@@ -760,7 +760,7 @@ html.reduce-motion .scanline { display: none; }
                         <div class="bar" aria-hidden="true"><span class="cold" id="signal-bar"></span></div>
                     </div>
                     <div class="metric">
-                        <div class="lbl">Last Latency</div>
+                        <div class="lbl">Latency · First / Total</div>
                         <div class="val warm" id="latency-val">—</div>
                         <div class="bar" aria-hidden="true"><span class="warm" id="latency-bar"></span></div>
                     </div>
@@ -1296,7 +1296,9 @@ function browserStt() { return CONFIG.stt === 'browser'; }
 async function toggleMic() {
     if (isRecording) { stopRecording(); return; }
     await configReady;
-    // Do not capture the assistant's own voice.
+    // Do not capture the assistant's own voice, or answer an old directive
+    // over the new one.
+    abortChat();
     stopAudio();
     stopSpeech();
     if (browserStt()) { startRecognition(); return; }
@@ -1579,8 +1581,14 @@ async function handleRecordingStopped() {
    8. COMMAND TRANSMISSION & AUDIO PLAYBACK
    ============================================================ */
 
-function recordLatency(ms) {
-    el('latency-val').textContent = ms < 1000 ? `${Math.round(ms)}ms` : `${(ms/1000).toFixed(1)}s`;
+function fmtMs(ms) {
+    return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms/1000).toFixed(1)}s`;
+}
+
+// ms is time to the first token (or the whole reply, for /chat); total, when
+// given, is the time to the end of a streamed reply.
+function recordLatency(ms, total) {
+    el('latency-val').textContent = total === undefined ? fmtMs(ms) : `${fmtMs(ms)} / ${fmtMs(total)}`;
     // Scale the bar against a 10s ceiling.
     const pct = Math.min(100, (ms / 10000) * 100);
     el('latency-bar').style.right = (100 - pct) + '%';
@@ -1671,17 +1679,18 @@ function browserTtsAvailable() {
     return CONFIG.tts === 'browser' && !!synth && typeof window.SpeechSynthesisUtterance === 'function';
 }
 
-// Only ever called for a reply the user just asked for, or the Play button.
-function speakText(text) {
+// An open speech queue: sentences are queued as they arrive (a streamed
+// reply starts speaking before it is finished), and end() says no more are
+// coming. Any stopSpeech() makes the whole queue stale. Only ever started for
+// a reply the user just asked for, or the Play button.
+function speechQueue() {
     stopAudio();
     stopSpeech();
-    const chunks = speechChunks(text);
-    if (!chunks.length) return;
-
     const token = ++speechToken;
     const live = () => token === speechToken;
-    speechActive = true;
-    setState('SPEAKING');
+    let pending = 0;      // utterances queued and not yet ended
+    let closed = false;   // end() was called
+    let started = false;
 
     const finish = () => {
         if (!live()) return;
@@ -1690,33 +1699,59 @@ function speakText(text) {
         setState('STANDBY');
     };
 
-    // Some systems have no speech engine at all and never start; do not
-    // leave the core stuck on SPEAKING.
-    speechWatchdog = setTimeout(() => {
-        if (!live()) return;
-        log('[AUDIO] The browser did not start speaking. Reply shown as text only.', 'alert');
-        stopSpeech();
-    }, 5000);
+    function queue(text) {
+        if (!live() || closed) return;
+        for (const chunk of speechChunks(text)) {
+            if (!started) {
+                started = true;
+                speechActive = true;
+                if (currentState !== 'SPEAKING') setState('SPEAKING');
+                // Some systems have no speech engine at all and never start;
+                // do not leave the core stuck on SPEAKING.
+                speechWatchdog = setTimeout(() => {
+                    if (!live()) return;
+                    log('[AUDIO] The browser did not start speaking. Reply shown as text only.', 'alert');
+                    stopSpeech();
+                }, 5000);
+            }
+            const u = new SpeechSynthesisUtterance(chunk);
+            if (ttsVoice) { u.voice = ttsVoice; u.lang = ttsVoice.lang; }
+            u.pitch = VOICE_PITCH;
+            u.rate = VOICE_RATE;
+            u.onstart = () => {
+                if (!live()) return;
+                clearTimeout(speechWatchdog);
+                if (currentState !== 'SPEAKING') setState('SPEAKING');
+            };
+            u.onerror = (e) => {
+                if (!live()) return;
+                if (e.error === 'interrupted' || e.error === 'canceled') return;
+                log(`[AUDIO] Speech failed :: ${e.error || 'unknown error'}`, 'alert');
+                stopSpeech();
+            };
+            u.onend = () => {
+                if (!live()) return;
+                pending--;
+                if (closed && pending <= 0) finish();
+            };
+            pending++;
+            synth.speak(u);
+        }
+    }
 
-    chunks.forEach((chunk, i) => {
-        const u = new SpeechSynthesisUtterance(chunk);
-        if (ttsVoice) { u.voice = ttsVoice; u.lang = ttsVoice.lang; }
-        u.pitch = VOICE_PITCH;
-        u.rate = VOICE_RATE;
-        u.onstart = () => {
-            if (!live()) return;
-            clearTimeout(speechWatchdog);
-            if (currentState !== 'SPEAKING') setState('SPEAKING');
-        };
-        u.onerror = (e) => {
-            if (!live()) return;
-            if (e.error === 'interrupted' || e.error === 'canceled') return;
-            log(`[AUDIO] Speech failed :: ${e.error || 'unknown error'}`, 'alert');
-            stopSpeech();
-        };
-        if (i === chunks.length - 1) u.onend = finish;
-        synth.speak(u);
-    });
+    function end() {
+        if (closed) return;
+        closed = true;
+        if (started && pending <= 0) finish();
+    }
+
+    return { queue, end, get started() { return started; } };
+}
+
+function speakText(text) {
+    const q = speechQueue();
+    q.queue(text);
+    q.end();
 }
 
 // Returns true if something was speaking.
@@ -1742,11 +1777,56 @@ function addReplayButton(entry, play) {
     entry.appendChild(btn);
 }
 
+// The request in flight, so Escape, a new directive, VOICE OUT off or the
+// mic can abort it. Aborting /chat/stream also makes the server roll the
+// unfinished turn back.
+let chatAbort = null;
+
+// Returns true if a request was in flight.
+function abortChat() {
+    if (!chatAbort) return false;
+    chatAbort.abort();
+    chatAbort = null;
+    return true;
+}
+
+// Incremental Server-Sent Events parser. Events may be split across network
+// chunks, several may share one chunk, and lines may end in \r\n, \r or \n.
+function sseParser(onEvent) {
+    let buf = '', event = '', data = [];
+    return function feed(text, final = false) {
+        buf += text;
+        let m;
+        while ((m = /\r\n|\r|\n/.exec(buf))) {
+            // A trailing \r may be the first half of \r\n: wait for more.
+            if (m[0] === '\r' && m.index === buf.length - 1 && !final) break;
+            const line = buf.slice(0, m.index);
+            buf = buf.slice(m.index + m[0].length);
+            if (line === '') {
+                if (data.length) onEvent(event || 'message', data.join('\n'));
+                event = ''; data = [];
+                continue;
+            }
+            if (line[0] === ':') continue;   // comment / keep-alive
+            const c = line.indexOf(':');
+            const field = c < 0 ? line : line.slice(0, c);
+            let value = c < 0 ? '' : line.slice(c + 1);
+            if (value[0] === ' ') value = value.slice(1);
+            if (field === 'event') event = value;
+            else if (field === 'data') data.push(value);
+        }
+    };
+}
+
+// Thrown when /chat/stream gave nothing usable, so /chat is tried instead.
+class StreamUnavailable extends Error {}
+
 async function sendMessage(spokenText, fromVoice = false) {
     const text = (spokenText !== undefined ? spokenText : userInput.value).trim();
     if (!text) return;
 
-    // A new directive silences the previous reply.
+    // A new directive silences the previous reply and cancels its request.
+    abortChat();
     stopAudio();
     stopSpeech();
 
@@ -1760,45 +1840,204 @@ async function sendMessage(spokenText, fromVoice = false) {
     el('msg-count').textContent = String(directiveCount);
     el('msg-track').style.right = (100 - Math.min(100, directiveCount * 5)) + '%';
 
+    const ctrl = new AbortController();
+    chatAbort = ctrl;
     const t0 = performance.now();
+    const request = {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: text, session_id: SESSION_ID }),
+        signal: ctrl.signal
+    };
 
     try {
-        const response = await fetch('/chat', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text: text, session_id: SESSION_ID })
-        });
-
-        const data = await response.json();
-        recordLatency(performance.now() - t0);
-
-        const reply = String(data.response ?? '');
-        // Server audio when there is any; otherwise the browser's own voice,
-        // under the same length cap the server applies to its engines.
-        const speakable = !data.audio_url && browserTtsAvailable() && !!reply
-            && reply.length <= (CONFIG.tts_max_chars || 600);
-        const replay = data.audio_url ? () => playReply(data.audio_url)
-                     : speakable ? () => speakText(reply) : null;
-
-        const speak = !!replay && voiceOut;
-        if (speak) replay();
-        else setState('SPEAKING');
-
-        typeWriterEffect(`ULTRON: ${reply}`, 'ai', (entry) => {
-            if (replay && !voiceOut) {
-                // Already announced; do not announce the button as new content.
-                entry.setAttribute('aria-live', 'off');
-                addReplayButton(entry, replay);
-            }
-            if (!speak) setTimeout(() => { if (!currentAudio && !speechActive) setState('STANDBY'); }, 2000);
-        }, speak);
-
+        try {
+            await streamReply(request, ctrl, t0);
+        } catch (err) {
+            if (!(err instanceof StreamUnavailable) || ctrl.signal.aborted) throw err;
+            // An older server without /chat/stream, or it failed before any
+            // event: the plain JSON endpoint.
+            await chatReply(request, t0);
+        }
     } catch (error) {
+        if (ctrl.signal.aborted || error.name === 'AbortError') {
+            // Cancelled. Leave a newer request's (or the mic's) state alone.
+            if (!chatAbort && !currentAudio && !speechActive
+                && (currentState === 'THINKING' || currentState === 'SPEAKING')) setState('STANDBY');
+            return;
+        }
         recordLatency(performance.now() - t0);
         setState('STANDBY');
         el('stream-state').textContent = 'FAULT';
         log(`[ERROR] Core connection lost :: ${error.message}`, 'alert');
+    } finally {
+        if (chatAbort === ctrl) chatAbort = null;
     }
+}
+
+// POST /chat/stream: render deltas as they arrive, queue browser speech per
+// sentence, finish at `done`.
+async function streamReply(request, ctrl, t0) {
+    let res;
+    try {
+        res = await fetch('/chat/stream', request);
+    } catch (err) {
+        if (ctrl.signal.aborted) throw err;
+        throw new StreamUnavailable(err.message);
+    }
+    const type = res.headers.get('content-type') || '';
+    if (!res.ok || !res.body || !type.startsWith('text/event-stream')) {
+        throw new StreamUnavailable(`HTTP ${res.status}`);
+    }
+
+    const live = () => chatAbort === ctrl;
+    const speakLive = browserTtsAvailable() && voiceOut;
+    const maxChars = CONFIG.tts_max_chars || 600;
+
+    let entry = null, body = null;
+    let reply = '';
+    let sawEvent = false, done = null, ttft = null;
+    let errorAt = -1;               // reply length when an `error` arrived
+    let speech = null, spokenChars = 0, speechCapped = false;
+
+    function openEntry() {
+        // Quiet while it fills, so the feed (a polite log) does not read every
+        // delta; the finished reply is announced once at `done`.
+        ({ entry, body } = makeEntry('ai', 'ULTRON: ', { quiet: true }));
+        entry.setAttribute('aria-busy', 'true');
+        if (!reducedMotion()) body.classList.add('typing');
+        appendEntry(entry);
+    }
+
+    function closeEntry(suffix) {
+        if (!entry) return;
+        if (suffix) body.textContent += suffix;
+        body.classList.remove('typing');
+        entry.setAttribute('aria-busy', 'false');
+    }
+
+    function onEvent(name, raw) {
+        if (!live()) return;
+        let data;
+        try { data = JSON.parse(raw); } catch (e) { return; }
+        sawEvent = true;
+        if (name === 'delta') {
+            const piece = String(data.text ?? '');
+            if (ttft === null) {
+                ttft = performance.now() - t0;
+                recordLatency(ttft);
+                if (currentState !== 'SPEAKING') setState('SPEAKING');
+                openEntry();
+            }
+            reply += piece;
+            // Streamed text is appended as it comes: no typewriter on top.
+            body.textContent += piece;      // textContent, never innerHTML
+            terminalLog.scrollTop = terminalLog.scrollHeight;
+        } else if (name === 'sentence') {
+            if (!speakLive || speechCapped || errorAt >= 0) return;
+            const sentence = String(data.text ?? '');
+            // The same length cap the server applies to its engines.
+            if (spokenChars + sentence.length > maxChars) { speechCapped = true; return; }
+            spokenChars += sentence.length + 1;
+            if (!speech) speech = speechQueue();
+            speech.queue(sentence);
+        } else if (name === 'error') {
+            errorAt = reply.length;
+            announce(String(data.message ?? 'Deep Core error.'), true);
+        } else if (name === 'done') {
+            done = data;
+        }
+    }
+
+    const feed = sseParser(onEvent);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    try {
+        while (!done) {
+            let chunk;
+            try {
+                chunk = await reader.read();
+            } catch (err) {
+                if (ctrl.signal.aborted || sawEvent) throw err;
+                throw new StreamUnavailable(err.message);
+            }
+            if (chunk.done) { feed(decoder.decode(), true); break; }
+            feed(decoder.decode(chunk.value, { stream: true }));
+        }
+    } catch (err) {
+        if (err instanceof StreamUnavailable) throw err;
+        closeEntry(ctrl.signal.aborted ? ' [CANCELLED]' : ' [LINK LOST]');
+        if (speech && !ctrl.signal.aborted) speech.end();
+        throw err;
+    } finally {
+        reader.cancel().catch(() => {});
+    }
+
+    if (!live()) {
+        closeEntry(' [CANCELLED]');
+        const e = new Error('aborted'); e.name = 'AbortError';
+        throw e;
+    }
+    if (!done) {
+        if (!sawEvent) throw new StreamUnavailable('empty stream');
+        closeEntry(' [LINK LOST]');
+        if (speech) speech.end();
+        throw new Error('stream ended before the reply was complete');
+    }
+
+    recordLatency(ttft ?? performance.now() - t0, performance.now() - t0);
+    const final = String(done.response ?? reply);
+    if (!entry) openEntry();
+    if (final !== reply) body.textContent = `ULTRON: ${final}`;
+    closeEntry();
+
+    // One announcement, of the complete reply. A failed turn was already
+    // announced through the alert region: only what came before it is new.
+    const said = errorAt >= 0 ? final.slice(0, errorAt).trim() : final;
+    if (said) announce(`ULTRON: ${said}`);
+
+    const audioUrl = done.audio_url;
+    const speakable = !audioUrl && browserTtsAvailable() && !!final && final.length <= maxChars;
+    const replay = audioUrl ? () => playReply(audioUrl) : speakable ? () => speakText(final) : null;
+
+    if (speech && speech.started) {
+        speech.end();                   // already speaking: never re-speak
+    } else if (audioUrl && voiceOut) {
+        playReply(audioUrl);
+    } else if (speakable && voiceOut && errorAt < 0) {
+        speakText(final);               // no sentence events came (older server)
+    } else {
+        if (replay && !voiceOut) addReplayButton(entry, replay);
+        if (!currentAudio && !speechActive) setState('STANDBY');
+    }
+}
+
+// POST /chat: the whole reply as one JSON object (servers without streaming).
+async function chatReply(request, t0) {
+    const response = await fetch('/chat', request);
+    const data = await response.json();
+    recordLatency(performance.now() - t0);
+
+    const reply = String(data.response ?? '');
+    // Server audio when there is any; otherwise the browser's own voice,
+    // under the same length cap the server applies to its engines.
+    const speakable = !data.audio_url && browserTtsAvailable() && !!reply
+        && reply.length <= (CONFIG.tts_max_chars || 600);
+    const replay = data.audio_url ? () => playReply(data.audio_url)
+                 : speakable ? () => speakText(reply) : null;
+
+    const speak = !!replay && voiceOut;
+    if (speak) replay();
+    else setState('SPEAKING');
+
+    typeWriterEffect(`ULTRON: ${reply}`, 'ai', (entry) => {
+        if (replay && !voiceOut) {
+            // Already announced; do not announce the button as new content.
+            entry.setAttribute('aria-live', 'off');
+            addReplayButton(entry, replay);
+        }
+        if (!speak) setTimeout(() => { if (!currentAudio && !speechActive) setState('STANDBY'); }, 2000);
+    }, speak);
 }
 
 /* ============================================================
@@ -1817,7 +2056,7 @@ micButton.addEventListener('click', () => toggleMic());
 //   Alt+M       - safe default; matched on e.code so it also works on macOS,
 //                 where Option+M types a character.
 //   Ctrl+Space  - kept from earlier versions.
-//   Escape      - stops any reply that is being spoken.
+//   Escape      - cancels the reply in flight and stops any being spoken.
 document.addEventListener('keydown', function (e) {
     if (e.repeat) return;
     const altM = e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyM';
@@ -1825,10 +2064,12 @@ document.addEventListener('keydown', function (e) {
     if (altM || ctrlSpace) {
         e.preventDefault();
         if (!micButton.disabled) toggleMic();
-    } else if (e.key === 'Escape' && (currentAudio || speechActive)) {
+    } else if (e.key === 'Escape' && (chatAbort || currentAudio || speechActive)) {
+        const cancelled = abortChat();
         stopAudio();
         stopSpeech();
-        announce('Audio stopped.');
+        if (cancelled && currentState !== 'STANDBY') setState('STANDBY');
+        announce(cancelled ? 'Reply cancelled.' : 'Audio stopped.');
     }
 });
 
@@ -1875,7 +2116,7 @@ function renderToggles() {
 voiceToggle.addEventListener('click', () => {
     voiceOut = !voiceOut;
     PREFS.set('ultron_voice_out', voiceOut ? 'on' : 'off');
-    if (!voiceOut) { stopAudio(); stopSpeech(); }
+    if (!voiceOut) { abortChat(); stopAudio(); stopSpeech(); }
     renderToggles();
 });
 

@@ -79,3 +79,42 @@ def test_active_modes_are_shown_in_the_top_rail():
     # despite .toggle setting display.
     assert "[hidden] { display: none !important; }" in html
     assert "voiceToggle.hidden" in _script()
+
+
+def test_replies_stream_from_chat_stream_with_a_chat_fallback():
+    js = _script()
+    assert "fetch('/chat/stream', request)" in js
+    assert "res.body.getReader()" in js and "new TextDecoder()" in js
+    # Older servers (404) or a stream that fails before any event: POST /chat.
+    assert "fetch('/chat', request)" in js
+    assert "StreamUnavailable" in js
+    # The SSE parser copes with \r\n, \r and \n line endings and split chunks.
+    assert r"/\r\n|\r|\n/" in js
+    for event in ("'delta'", "'sentence'", "'error'", "'done'"):
+        assert f"name === {event}" in js, event
+
+
+def test_streamed_text_is_appended_as_text_and_announced_once():
+    js = _script()
+    assert "body.textContent += piece" in js
+    assert "setAttribute('aria-busy', 'true')" in js
+    assert "setAttribute('aria-busy', 'false')" in js
+    # Deltas fill a quiet entry; the complete reply is announced at `done`,
+    # and a failed turn goes to the assertive region.
+    assert "makeEntry('ai', 'ULTRON: ', { quiet: true })" in js
+    assert "announce(`ULTRON: ${said}`)" in js
+    assert "announce(String(data.message ?? 'Deep Core error.'), true)" in js
+    # Latency readout: time to first token, then total.
+    assert "recordLatency(ttft)" in js
+
+
+def test_streamed_reply_is_spoken_per_sentence_and_cancellable():
+    js = _script()
+    assert "function speechQueue()" in js
+    assert "speech.queue(sentence)" in js
+    # The tts_max_chars cap stops queuing further sentences.
+    assert "speechCapped = true" in js
+    # A request in flight is aborted on a new directive, Escape, VOICE OUT
+    # off and mic start.
+    assert "new AbortController()" in js and "signal: ctrl.signal" in js
+    assert js.count("abortChat()") >= 4
