@@ -1,9 +1,12 @@
 """Deep Core backends behind one small interface.
 
 Every provider takes OpenAI-style messages ({"role": "system"|"user"|"assistant",
-"content": str}) and returns the reply text. SDKs are imported when a provider
+"content": str}) and returns the reply text, either whole (chat) or as text
+deltas while it is generated (stream). Both raise LLMResponseError for a
+rejected request or an empty reply; stream() may raise after some deltas. SDKs are imported when a provider
 is built, so only the chosen provider's package has to be installed.
 """
+from collections.abc import Iterator
 from functools import lru_cache
 from typing import Protocol
 
@@ -19,6 +22,8 @@ class Provider(Protocol):
     model: str
 
     def chat(self, messages: list[dict], max_tokens: int) -> str: ...
+
+    def stream(self, messages: list[dict], max_tokens: int) -> Iterator[str]: ...
 
     def warm(self) -> None: ...
 

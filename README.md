@@ -98,6 +98,19 @@ The important property: **the LLM is downstream of every security decision.** It
 
 </details>
 
+### Streaming replies: `POST /chat/stream`
+
+Same request body as `/chat` (`{"text": ..., "session_id": ...}`) and the same pipeline, but the reply arrives as Server-Sent Events while Deep Core is still generating. `/chat` is unchanged and still returns one JSON object. Events, in order:
+
+| Event | Data | Meaning |
+| --- | --- | --- |
+| `delta` | `{"text": str}` | Next piece of the reply, already ANSI-stripped. Tool, memory and rejection replies arrive as a single `delta`. |
+| `sentence` | `{"text": str}` | A complete sentence (trimmed), sent as soon as it ends, so the browser can start speaking (`speechSynthesis`) before the reply is finished. Only useful when `/config` reports `"tts": "browser"`. The last one may come just before `done`. |
+| `error` | `{"message": str, "partial": bool}` | The Deep Core turn failed and was **rolled back**: the user turn is not in history. `partial` says some `delta`s had already been sent. The same message also follows as a final `delta`. |
+| `done` | `{"response": str, "audio_url": str \| null}` | Always last. `response` is exactly the concatenation of every `delta`. `audio_url` is server-side TTS for the whole reply, produced as in `/chat` (null for browser/none TTS, over `TTS_MAX_CHARS`, or on TTS failure). |
+
+Failure semantics: a failure before any output sends `error` (`partial: false`) and the same friendly text `/chat` would return. A failure after partial output keeps what was shown, appends `" [Deep Core link lost mid-reply. That answer was not saved.]"`, and saves nothing. A client that disconnects mid-stream also rolls the turn back. Requests on one session are serialized for the whole stream; other sessions are not blocked.
+
 ## The interface
 
 A three-zone console: core visualiser, host telemetry, and a streaming feed. Every metric is real. The model names are reported from the running configuration, latency is measured per request, and the particle field responds to actual microphone RMS while listening.
@@ -390,7 +403,7 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-169 tests, weighted toward integration rather than units, because the seams are where the bugs were. The unit tests once passed a full suite while every reflex tool was broken in production, because nothing exercised `process_input` end to end.
+228 tests, weighted toward integration rather than units, because the seams are where the bugs were. The unit tests once passed a full suite while every reflex tool was broken in production, because nothing exercised `process_input` end to end.
 
 | Suite | Covers |
 | --- | --- |
@@ -402,6 +415,7 @@ pytest -q
 | `test_voice_stt.py` | Transcription, device selection |
 | `test_audio_fx.py` | Pitch shift preserves duration |
 | `test_cloud_mode.py` | Provider selection, SDK call shapes, voice routing, `/config` |
+| `test_streaming.py` | Provider `stream()`, rollback mid-stream, split ANSI escapes, `/chat/stream` SSE |
 
 Every cloud SDK is faked, so the suite needs no keys or network. CI runs it twice: once with the local packages, once from `requirements.txt` alone, where the tests that need Whisper or PyAV skip themselves.
 
@@ -409,7 +423,7 @@ Every cloud SDK is faked, so the suite needs no keys or network. CI runs it twic
 
 - **Tier 2.** Nothing writes, deletes, moves, or executes.
 - **Wake word.** Voice input is push-to-talk.
-- **Streaming responses.** TTS is the dominant latency cost; sentence-chunked synthesis would cut time-to-first-audio from about 6 s to about 2 s.
+- **Sentence-chunked server TTS.** `/chat/stream` streams text and emits `sentence` events for browser speech, but server-side TTS still waits for the whole reply; synthesizing per sentence would cut time-to-first-audio from about 6 s to about 2 s.
 
 ## License
 
