@@ -171,6 +171,8 @@ TTS_PROVIDER=browser
 
 With no `ANTHROPIC_API_KEY` set, the SDK also accepts a browser sign-in made with `ant auth login`. For a free tier, the Groq block in `.env.example` uses the `openai` provider for both reasoning and transcription. Start the server as usual with `uvicorn src.server:app`. The default model is `claude-haiku-5-5`, picked for latency because every reply is spoken; `LLM_MODEL` overrides it.
 
+`STT_PROVIDER=browser` uses the Web Speech API: Chrome, Edge and Safari support it, Firefox does not (the HUD says so and you can still type). `TTS_PROVIDER=browser` works in all of them; the HUD's top rail shows which mode each stage is in.
+
 `requirements.txt` is the core install. `requirements-local.txt` adds Ollama, `faster-whisper`, PyAV and the CUDA wheels, and `requirements-dev.txt` adds the test tools. The pitch shift needs PyAV, so in a core-only install `VOICE_PITCH` is ignored.
 
 <details>
